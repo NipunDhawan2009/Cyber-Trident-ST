@@ -177,7 +177,7 @@ def get_streamlit_secret(name: str, default: str = "") -> str:
 
 
 HACKCLUB_AI_BASE_URL = "https://ai.hackclub.com/proxy/v1"
-HACKCLUB_AI_DEFAULT_MODEL = "openrouter/free"
+HACKCLUB_AI_DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 
 
 # ──────────────────────────────────────────────
