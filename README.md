@@ -138,15 +138,18 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
 
 ---
 
-## Streamlit Secrets Configuration
+## Streamlit Community Cloud Deployment & Secrets
 
-Cyber Trident reads the Hack Club AI API key (`https://ai.hackclub.com/proxy/v1`) from Streamlit Secrets (`st.secrets`):
-- For local runs, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set `HACKCLUB_AI_API_KEY`:
-  ```toml
-  HACKCLUB_AI_API_KEY = "your-hackclub-ai-api-key"
-  ```
-- For Streamlit Community Cloud or Hugging Face Spaces deployments, add `HACKCLUB_AI_API_KEY` in the platform's Secrets configuration.
-- `config.py` exposes `get_streamlit_secret()` which reads top-level keys (or an optional `[hackclub]` section) safely from `st.secrets`.
+1. **Select Python 3.12 (Required):** Streamlit Community Cloud defaults to Python 3.14 and does not read `.python-version` or `runtime.txt`. Because `numba` and `numpy<2.0.0` require Python `<3.14`, open **Advanced settings** during app creation (or delete and redeploy if already created on 3.14) and set **Python version** to **3.12**.
+2. **System Packages (`packages.txt`):** Included at the repo root (`ffmpeg`, `libsndfile1`, `build-essential`) for audio decoding and native C extensions.
+3. **Secrets Configuration:**
+   Cyber Trident reads the Hack Club AI API key (`https://ai.hackclub.com/proxy/v1`) from Streamlit Secrets (`st.secrets`):
+   - For local runs, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set `HACKCLUB_AI_API_KEY`:
+     ```toml
+     HACKCLUB_AI_API_KEY = "your-hackclub-ai-api-key"
+     ```
+   - For Streamlit Community Cloud, add `HACKCLUB_AI_API_KEY` in **App Settings -> Secrets**.
+   - `config.py` exposes `get_streamlit_secret()` which reads top-level keys (or an optional `[hackclub]` section) safely from `st.secrets`.
 
 ---
 

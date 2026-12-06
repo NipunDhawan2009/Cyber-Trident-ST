@@ -427,6 +427,12 @@ def _audit_backend_status_md() -> str:
     )
 
 
+def render_html(body: str) -> None:
+    """Render raw HTML via st.html without Markdown indentation parsing."""
+    if body and body.strip():
+        st.html(body)
+
+
 def _audio_mime_from_name(filename: str) -> str:
     ext = Path(filename).suffix.lstrip(".").lower() or "wav"
     if ext == "mp3":
@@ -1688,8 +1694,8 @@ def render_overview_tab():
     if st.button("Refresh Statistics", key="dash_refresh_btn"):
         pass
 
-    st.markdown(render_dashboard_stats_html(), unsafe_allow_html=True)
-    st.markdown(DASHBOARD_OVERVIEW_HTML, unsafe_allow_html=True)
+    render_html(render_dashboard_stats_html())
+    render_html(DASHBOARD_OVERVIEW_HTML)
 
     with st.expander("Detection Engines & Research Basis", expanded=False):
         st.markdown(DETECTION_METHODS_MD)
@@ -1728,7 +1734,7 @@ def render_analyze_audio_tab():
         with col_input:
             st.iframe(preview["viz_raw"], height=365, alt="Interactive audio spectrum visualizer")
         with col_info:
-            st.markdown(preview["info_html"], unsafe_allow_html=True)
+            render_html(preview["info_html"])
 
         p_col1, p_col2 = st.columns(2)
         with p_col1:
@@ -1737,7 +1743,7 @@ def render_analyze_audio_tab():
             st.plotly_chart(preview["fig_wave"], width="stretch", theme=None, key="preview_wave_chart")
     else:
         with col_info:
-            st.markdown(
+            render_html(
                 """
                 <div class="minimal-card" style="text-align: center; padding: 36px;">
                     <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Audio File to Begin</div>
@@ -1745,11 +1751,10 @@ def render_analyze_audio_tab():
                         Supported formats: WAV, MP3, FLAC, OGG, M4A, WMA, AAC, OPUS
                     </div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
-    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    render_html("<hr class='section-divider'>")
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -1797,16 +1802,16 @@ def render_analyze_audio_tab():
                     audit_backend=audio_audit_backend,
                 )
 
-    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    render_html("<hr class='section-divider'>")
 
     res = st.session_state.get("audio_analysis_result")
     if res:
         if "error_html" in res:
-            st.markdown(res["error_html"], unsafe_allow_html=True)
+            render_html(res["error_html"])
             return
 
         if res.get("detection_cards_html"):
-            st.markdown(res["detection_cards_html"], unsafe_allow_html=True)
+            render_html(res["detection_cards_html"])
         if res.get("engine_analytics_md"):
             st.markdown(res["engine_analytics_md"])
 
@@ -1830,30 +1835,30 @@ def render_analyze_audio_tab():
                         st.plotly_chart(res["fig_mfcc"], width="stretch", theme=None, key="detail_mfcc_chart")
 
         if res.get("biometric_html"):
-            st.markdown(res["biometric_html"], unsafe_allow_html=True)
+            render_html(res["biometric_html"])
 
         if res.get("feature_evidence_html"):
             with st.expander("Per-Feature Evidence", expanded=False):
-                st.markdown(res["feature_evidence_html"], unsafe_allow_html=True)
+                render_html(res["feature_evidence_html"])
 
         if res.get("speaker_html") or res.get("fig_speaker"):
             s_col1, s_col2 = st.columns(2)
             with s_col1:
                 if res.get("speaker_html"):
-                    st.markdown(res["speaker_html"], unsafe_allow_html=True)
+                    render_html(res["speaker_html"])
             with s_col2:
                 if res.get("fig_speaker"):
                     st.plotly_chart(res["fig_speaker"], width="stretch", theme=None, key="speaker_scores_chart")
 
         if res.get("transcript_html"):
-            st.markdown(res["transcript_html"], unsafe_allow_html=True)
+            render_html(res["transcript_html"])
 
         if res.get("segments_html"):
             with st.expander("Timestamped Segments", expanded=False):
-                st.markdown(res["segments_html"], unsafe_allow_html=True)
+                render_html(res["segments_html"])
 
         if res.get("security_html"):
-            st.markdown(res["security_html"], unsafe_allow_html=True)
+            render_html(res["security_html"])
 
         if res.get("raw_llm_output"):
             with st.expander("Raw Security Audit Output", expanded=False):
@@ -1882,7 +1887,7 @@ def render_analyze_audio_tab():
 
 
 def render_analyze_image_tab():
-    col_left, col_right = st.columns(2)
+    col_left, col_right = st.columns([1, 1])
 
     with col_left:
         uploaded_img = st.file_uploader(
@@ -1890,9 +1895,6 @@ def render_analyze_image_tab():
             type=["jpg", "jpeg", "png", "webp"],
             key="analyze_image_uploader",
         )
-        if uploaded_img is not None:
-            st.image(uploaded_img.getvalue(), caption=uploaded_img.name, width="stretch")
-
         if st.button("Run Image Analysis", type="primary", width="stretch", key="analyze_image_btn"):
             if uploaded_img is None:
                 st.session_state["image_analysis_result"] = {
@@ -1907,11 +1909,10 @@ def render_analyze_image_tab():
                     )
 
     with col_right:
-        img_res = st.session_state.get("image_analysis_result")
-        if img_res:
-            st.markdown(img_res["cards_html"], unsafe_allow_html=True)
+        if uploaded_img is not None:
+            st.image(uploaded_img.getvalue(), caption=uploaded_img.name, width="stretch")
         else:
-            st.markdown(
+            render_html(
                 """
                 <div class="minimal-card" style="text-align: center; padding: 48px 24px;">
                     <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Image File to Begin</div>
@@ -1919,14 +1920,16 @@ def render_analyze_image_tab():
                         Vision classifiers and provenance metadata scanners will analyze the image for AI generation.
                     </div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
     img_res = st.session_state.get("image_analysis_result")
-    if img_res and img_res.get("analytics_md"):
-        with st.expander("Detector Analytics & Extracted Metadata", expanded=False):
-            st.markdown(img_res["analytics_md"])
+    if img_res:
+        render_html("<hr class='section-divider'>")
+        render_html(img_res["cards_html"])
+        if img_res.get("analytics_md"):
+            with st.expander("Detector Analytics & Extracted Metadata", expanded=False):
+                st.markdown(img_res["analytics_md"])
 
 
 def render_speaker_profiles_tab():
@@ -1954,7 +1957,7 @@ def render_speaker_profiles_tab():
                 st.session_state["enroll_status_html"] = enroll_speaker_profile(enroll_name, enroll_files)
 
         if st.session_state.get("enroll_status_html"):
-            st.markdown(st.session_state["enroll_status_html"], unsafe_allow_html=True)
+            render_html(st.session_state["enroll_status_html"])
 
     with sub_manage:
         from biometrics.voicecheck import PROFILES_DIR
@@ -1966,7 +1969,7 @@ def render_speaker_profiles_tab():
         names = [p.stem for p in profiles]
 
         if not profiles:
-            st.markdown(
+            render_html(
                 """
                 <div class="minimal-card" style="text-align: center; padding: 36px;">
                     <div style="font-size: 1.1rem; color: #FAFAFA; font-weight: 600;">No Speakers Enrolled</div>
@@ -1974,8 +1977,7 @@ def render_speaker_profiles_tab():
                         Use the Enroll Speaker tab to register biometric voice profiles.
                     </div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
         else:
             cards = [
@@ -2006,7 +2008,7 @@ def render_speaker_profiles_tab():
                     </div>
                 </div>
                 """)
-            st.markdown("".join(cards), unsafe_allow_html=True)
+            render_html("".join(cards))
 
             d_col1, d_col2 = st.columns([3, 1])
             with d_col1:
@@ -2016,7 +2018,7 @@ def render_speaker_profiles_tab():
                     key="delete_profile_select",
                 )
             with d_col2:
-                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                render_html("<div style='height: 28px;'></div>")
                 if st.button("Delete Selected Profile", key="delete_profile_btn"):
                     target = PROFILES_DIR / f"{delete_target}.json"
                     if target.exists():
@@ -2031,7 +2033,7 @@ def render_speaker_profiles_tab():
                         )
 
         if st.session_state.get("delete_status_html"):
-            st.markdown(st.session_state["delete_status_html"], unsafe_allow_html=True)
+            render_html(st.session_state["delete_status_html"])
 
     with sub_verify:
         st.markdown("Evaluate test audio against all enrolled speaker profiles using weighted ensemble scoring and majority consensus.")
@@ -2074,10 +2076,10 @@ def render_speaker_profiles_tab():
         if tm_res:
             r1, r2 = st.columns(2)
             with r1:
-                st.markdown(tm_res.get("verdict_html", ""), unsafe_allow_html=True)
+                render_html(tm_res.get("verdict_html", ""))
             with r2:
                 if tm_res.get("breakdown_html"):
-                    st.markdown(tm_res["breakdown_html"], unsafe_allow_html=True)
+                    render_html(tm_res["breakdown_html"])
 
 
 def render_transcription_tab():
@@ -2134,14 +2136,14 @@ def render_transcription_tab():
     tr_res = st.session_state.get("transcription_result")
     if tr_res:
         if tr_res.get("metrics_html"):
-            st.markdown(tr_res["metrics_html"], unsafe_allow_html=True)
+            render_html(tr_res["metrics_html"])
         if tr_res.get("transcript_html"):
-            st.markdown(tr_res["transcript_html"], unsafe_allow_html=True)
+            render_html(tr_res["transcript_html"])
         if tr_res.get("segments_html"):
             with st.expander("Timestamped Segments", expanded=False):
-                st.markdown(tr_res["segments_html"], unsafe_allow_html=True)
+                render_html(tr_res["segments_html"])
         if tr_res.get("security_html"):
-            st.markdown(tr_res["security_html"], unsafe_allow_html=True)
+            render_html(tr_res["security_html"])
         if tr_res.get("raw_llm"):
             with st.expander("Raw Security Audit Output", expanded=False):
                 st.code(tr_res["raw_llm"], language="json")
@@ -2207,7 +2209,7 @@ def render_chat_analysis_tab():
     chat_res = st.session_state.get("chat_analysis_result")
     if chat_res:
         if chat_res.get("results_html"):
-            st.markdown(chat_res["results_html"], unsafe_allow_html=True)
+            render_html(chat_res["results_html"])
         if chat_res.get("ocr_text"):
             with st.expander("Extracted OCR Text", expanded=False):
                 st.text_area("OCR Text", value=chat_res["ocr_text"], height=220, key="chat_ocr_display")
@@ -2235,11 +2237,11 @@ def render_history_tab():
             key="hist_risk_filter",
         )
     with h_col2:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        render_html("<div style='height: 28px;'></div>")
         if st.button("Refresh History", width="stretch", key="hist_refresh_btn"):
             st.session_state.pop("hist_clear_msg", None)
     with h_col3:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        render_html("<div style='height: 28px;'></div>")
         if st.button("Clear All History", width="stretch", key="hist_clear_btn"):
             db = Database()
             count = db.clear_all_analyses()
@@ -2249,11 +2251,11 @@ def render_history_tab():
             )
 
     if st.session_state.get("hist_clear_msg"):
-        st.markdown(st.session_state["hist_clear_msg"], unsafe_allow_html=True)
+        render_html(st.session_state["hist_clear_msg"])
 
     hist_data = build_history_data(risk_filter)
-    st.markdown(hist_data["stats_html"], unsafe_allow_html=True)
-    st.markdown(hist_data["list_html"], unsafe_allow_html=True)
+    render_html(hist_data["stats_html"])
+    render_html(hist_data["list_html"])
 
     if hist_data.get("export_json"):
         st.download_button(
@@ -2270,9 +2272,9 @@ def render_history_tab():
 # ──────────────────────────────────────────────
 
 def main():
-    st.markdown(f"<style>{CUSTOM_CSS}</style>", unsafe_allow_html=True)
+    st.html(f"<style>{CUSTOM_CSS}</style>")
 
-    st.markdown(
+    render_html(
         f"""
         <div class="app-header">
             <div>
@@ -2281,8 +2283,7 @@ def main():
             </div>
             <div class="app-meta">v{html.escape(APP_VERSION)} | Local Inference</div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
     tabs = st.tabs([
@@ -2310,13 +2311,12 @@ def main():
     with tabs[6]:
         render_history_tab()
 
-    st.markdown(
+    render_html(
         f"""
         <div style="text-align: center; color: #52525B; font-size: 0.8rem; padding: 28px 0 12px 0; border-top: 1px solid #18181B; margin-top: 28px;">
             {html.escape(APP_NAME)} v{html.escape(APP_VERSION)} | Local Processing | No Data Leaves Your Machine
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
