@@ -571,7 +571,7 @@ def compute_audio_preview(file_bytes: bytes, filename: str) -> Dict[str, Any]:
     from core.html_visualizer import get_audio_visualizer_html
     from core.visualizer import plot_spectrogram_plotly, plot_waveform
 
-    waveform, sr = load_audio(file_bytes)
+    waveform, sr = load_audio(file_bytes, filename=filename)
     quality = quality_check(waveform, sr)
     info = get_audio_info(waveform, sr)
 
@@ -632,7 +632,7 @@ def execute_audio_analysis(
     from core.audio_processor import get_audio_info, load_audio, quality_check
 
     base_name = filename.rsplit(".", 1)[0]
-    waveform, sr = load_audio(file_bytes)
+    waveform, sr = load_audio(file_bytes, filename=filename)
     quality = quality_check(waveform, sr)
     info = get_audio_info(waveform, sr)
 
@@ -1203,7 +1203,7 @@ def enroll_speaker_profile(speaker_name: str, uploaded_files: List[Any]) -> str:
         files_used = []
 
         for uf in uploaded_files:
-            wav, _ = load_audio(uf.getvalue())
+            wav, _ = load_audio(uf.getvalue(), filename=uf.name)
             feats = extract_all(wav, spinner=False)
             for k, v in feats.items():
                 if v is not None:
@@ -1240,7 +1240,7 @@ def enroll_speaker_profile(speaker_name: str, uploaded_files: List[Any]) -> str:
         )
 
 
-def test_speaker_match(file_bytes: bytes, threshold: float) -> Dict[str, str]:
+def test_speaker_match(file_bytes: bytes, threshold: float, filename: Optional[str] = None) -> Dict[str, str]:
     from biometrics.voicecheck import MODELS, PROFILES_DIR, compute_score, extract_all, load_profile
     from core.audio_processor import load_audio
 
@@ -1252,7 +1252,7 @@ def test_speaker_match(file_bytes: bytes, threshold: float) -> Dict[str, str]:
         }
 
     try:
-        wav, _ = load_audio(file_bytes)
+        wav, _ = load_audio(file_bytes, filename=filename)
         test_feats = extract_all(wav, spinner=False)
 
         best_name = None
@@ -1384,7 +1384,7 @@ def execute_standalone_transcription(
         from core.transcriber import Transcriber, result_to_srt, result_to_txt
 
         base_name = filename.rsplit(".", 1)[0]
-        waveform, sr = load_audio(file_bytes)
+        waveform, sr = load_audio(file_bytes, filename=filename)
         info = get_audio_info(waveform, sr)
 
         lang_param = None if language == "Auto-detect" else language
@@ -2070,6 +2070,7 @@ def render_speaker_profiles_tab():
                     st.session_state["test_match_result"] = test_speaker_match(
                         active_test_audio.getvalue(),
                         test_threshold,
+                        filename=getattr(active_test_audio, "name", None),
                     )
 
         tm_res = st.session_state.get("test_match_result")
