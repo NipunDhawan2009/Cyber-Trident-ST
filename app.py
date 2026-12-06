@@ -2282,7 +2282,7 @@ def main():
                 <h1 class="app-title">{html.escape(APP_NAME)}</h1>
                 <div class="app-subtitle">{html.escape(APP_TAGLINE)} | Multimodal Audio &amp; Image AI Forensics</div>
             </div>
-            <div class="app-meta">v{html.escape(APP_VERSION)} | Local Inference</div>
+
         </div>
         """
     )
