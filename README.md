@@ -140,7 +140,7 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
 
 ## Streamlit Community Cloud Deployment & Secrets
 
-1. **Select Python 3.12 (Required):** Streamlit Community Cloud defaults to Python 3.14 and does not read `.python-version` or `runtime.txt`. Because `numba` and `numpy<2.0.0` require Python `<3.14`, open **Advanced settings** during app creation (or delete and redeploy if already created on 3.14) and set **Python version** to **3.12**.
+1. **Python Version (`3.12` Recommended / `3.14` Compatible):** Streamlit Community Cloud defaults to Python 3.14 and does not read `.python-version` or `runtime.txt`. `requirements.txt` uses PEP 508 environment markers so both Python 3.12 (with `numpy<2.0.0`, `numba<0.62.0`, and `resemblyzer`) and Python 3.14 (with `numpy>=2.0.0`, `numba>=0.63.0`, `pyworld-prebuilt`, and `webrtcvad-wheels`) resolve cleanly. For full 12-channel `resemblyzer` support, select **Python 3.12** under **Advanced settings** when deploying.
 2. **System Packages (`packages.txt`):** Included at the repo root (`ffmpeg`, `libsndfile1`, `build-essential`) for audio decoding and native C extensions.
 3. **Secrets Configuration:**
    Cyber Trident reads the Hack Club AI API key (`https://ai.hackclub.com/proxy/v1`) from Streamlit Secrets (`st.secrets`):
