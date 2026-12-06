@@ -1,9 +1,3 @@
----
-title: Cyber Trident
-sdk: streamlit
-app_file: app.py
-python_version: "3.12"
----
 
 # Cyber Trident
 
@@ -48,30 +42,40 @@ flowchart LR
 ## Core Capabilities
 
 ### 1. Multi-Engine Audio Deepfake Detection
+
 Evaluates uploaded or recorded audio across four independent engines (`core/deepfake_detector.py`):
+
 - **Engine 1 — Statistical Forensics (`models/heuristic_detector.py`):** Evaluates 13 acoustic dimensions without requiring training data, including higher-order MFCC variance, spectral flatness CV, high-frequency energy ratio above 8 kHz, inter-onset temporal consistency, pause regularity, harmonic contrast, MFCC delta dynamics, spectral bandwidth spread, CQT structural complexity, Log Power Spectrum (LPS) high-frequency depletion, spectral truncation cutoffs, pitch derivative micro-tremor smoothness, and STFT phase coherence.
 - **Engine 2 — Pattern Classifier (`models/svm_detector.py`):** Calibrated classical ML classifier operating on 7-statistic MFCC summary vectors (`mean`, `std`, `skew`, `kurtosis`, `median`, `min`, `max`).
 - **Engine 3 — Temporal Neural Network (`models/cnn_lstm.py`):** Multi-branch architecture processing parallel MFCC, Mel spectrogram, and Constant-Q Transform (CQT) representations through convolutional blocks fused into a bidirectional LSTM sequence head.
 - **Engine 4 — Audio Transformer:** Neural audio sequence classifier providing high-confidence probability scoring.
 
 ### 2. 12-Channel Biometric Speaker Verification & Clone Defense
+
 Implemented in `biometrics/voicecheck.py`, speakers can be enrolled from one or more genuine reference recordings into centroid-normalized profiles stored in `data/speaker_profiles/`. Verification runs **dual-layer consensus**:
+
 - Evaluates 12 complementary biometric and acoustic channels: dual embedding similarity (centroid and max-similarity), cepstral delta-delta statistics, log filter-bank energies, spectral sub-band centroids, pitch naturalness, formant trajectories (F1–F3), constant-Q cepstral coefficients (CQCC), spectral statistics, STFT group-delay phase coherence, harmonics-to-noise ratio with jitter/shimmer, and LPC residual energy ratio.
 - Requires both a weighted ensemble score above threshold and majority consensus across channels, surfacing voice-cloning attempts even when a single speaker-embedding score appears plausible.
 
 ### 3. Image Forensics & Provenance Scanning
+
 Implemented in `core/image_detector.py`:
+
 - Runs dual vision forensics classifiers to detect synthetic generation artifacts.
 - Performs a **Metadata & Provenance Scanner** pass inspecting EXIF tags, EXIF IFD blocks, PNG text chunks, and raw binary file headers for embedded provenance manifests and watermark traces.
 
 ### 4. Diarized Transcription & Automated Security Auditing
+
 Implemented in `core/transcriber.py`, `core/llm_analyzer.py`, `core/vision_analyzer.py`, and `core/hackclub_client.py`:
+
 - **Audio Transcription & Diarization:** Extracts speech-to-text, aligns word timestamps to speaker turns, and cross-references speaker audio chunks against enrolled biometric profiles. Exports `.txt` and `.srt` transcripts.
 - **Chat Screenshot OCR & Visual Auditing:** Extracts text from uploaded chat screenshots and evaluates both visual layout and extracted text for phishing links, authority spoofing, urgency manipulation, pretexting, and PII/credential leaks.
 - **Selectable Audit Backends:** Switch seamlessly between the **Local Security Auditor** (air-gapped) and the **Hack Club AI API** (`https://ai.hackclub.com/proxy/v1`), which reads `HACKCLUB_AI_API_KEY` from Streamlit Secrets (`.streamlit/secrets.toml` or platform Secrets).
 
 ### 5. Minimal Monochrome Forensic Interface & Interactive Charts
+
 Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/html_visualizer.py`:
+
 - **Minimal Black Theme (`#000000` / `#0A0A0A`):** High-contrast, distraction-free Streamlit interface engineered for clarity during forensic review.
 - **Interactive Acoustic Diagnostics:** Real-time Web Audio API frequency and particle visualizer alongside Plotly waveforms, Mel spectrograms, MFCC heatmaps, anomaly radar charts, horizontal feature breakdowns, and speaker similarity plots.
 - **Persistent Forensic History (`database/db.py`):** SQLite ledger tracking all audio, image, and chat audits with risk-level filtering, aggregate statistics, and one-click JSON export.
@@ -118,6 +122,7 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
 ## Quick Start (Local)
 
 1. **Create and activate the Python 3.12 virtual environment** (ensuring `numpy<2.0.0` compatibility for `numba` and `librosa`):
+
    ```bash
    python -m venv .venv
    # Windows
@@ -127,11 +132,13 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
    ```
 
 2. **Install dependencies:**
+
    ```bash
    pip install -r requirements.txt
    ```
 
 3. **Launch the Streamlit application:**
+
    ```bash
    streamlit run app.py
    ```
@@ -145,9 +152,11 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
 3. **Secrets Configuration:**
    Cyber Trident reads the Hack Club AI API key (`https://ai.hackclub.com/proxy/v1`) from Streamlit Secrets (`st.secrets`):
    - For local runs, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set `HACKCLUB_AI_API_KEY`:
+
      ```toml
      HACKCLUB_AI_API_KEY = "your-hackclub-ai-api-key"
      ```
+
    - For Streamlit Community Cloud, add `HACKCLUB_AI_API_KEY` in **App Settings -> Secrets**.
    - `config.py` exposes `get_streamlit_secret()` which reads top-level keys (or an optional `[hackclub]` section) safely from `st.secrets`.
 
@@ -156,6 +165,7 @@ Designed in `app.py`, `.streamlit/config.toml`, `core/visualizer.py`, and `core/
 ## Training Custom Audio Detectors
 
 To train the classical pattern classifier or the multi-branch temporal neural network on your own labeled dataset (`real/` and `fake/` subdirectories):
+
 ```bash
 python train/train_detector.py --dataset_dir path/to/dataset --model both
 ```
