@@ -1,6 +1,6 @@
 """
 Hack Club AI API Client (OpenAI-compatible proxy).
-Credentials are read exclusively from Hugging Face Spaces Secrets.
+Credentials are read from Streamlit Secrets (`st.secrets`).
 """
 
 import json
@@ -13,8 +13,7 @@ import requests
 from config import (
     HACKCLUB_AI_BASE_URL,
     HACKCLUB_AI_DEFAULT_MODEL,
-    get_hf_space_secret,
-    is_hf_spaces,
+    get_streamlit_secret,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,11 +51,9 @@ def _clean_secret(val: str) -> str:
 
 def get_hackclub_status() -> Dict[str, Any]:
     """Return non-sensitive status of Hack Club AI availability."""
-    in_spaces = is_hf_spaces()
-    has_key = bool(_clean_secret(get_hf_space_secret("HACKCLUB_AI_API_KEY")))
+    has_key = bool(_clean_secret(get_streamlit_secret("HACKCLUB_AI_API_KEY")))
     return {
-        "in_hf_spaces": in_spaces,
-        "configured": in_spaces and has_key,
+        "configured": has_key,
     }
 
 
@@ -84,27 +81,19 @@ def call_hackclub_chat(
 ) -> Dict[str, Any]:
     """
     Send a chat completion request to Hack Club AI API and parse structured JSON.
-    Uses HACKCLUB_AI_API_KEY exclusively from Hugging Face Spaces Secrets.
+    Uses HACKCLUB_AI_API_KEY from Streamlit Secrets (`st.secrets`).
     """
-    if not is_hf_spaces():
-        return {
-            "error": (
-                "Hack Club AI API secret (HACKCLUB_AI_API_KEY) is only available "
-                "when running inside Hugging Face Spaces."
-            )
-        }
-
-    api_key = _clean_secret(get_hf_space_secret("HACKCLUB_AI_API_KEY"))
+    api_key = _clean_secret(get_streamlit_secret("HACKCLUB_AI_API_KEY"))
     if not api_key:
         return {
             "error": (
-                "HACKCLUB_AI_API_KEY is not configured. Add it under "
-                "Hugging Face Spaces Settings -> Secrets."
+                "HACKCLUB_AI_API_KEY is not configured. Add it to "
+                ".streamlit/secrets.toml or Streamlit Secrets."
             )
         }
 
     model = (
-        _clean_secret(get_hf_space_secret("HACKCLUB_AI_MODEL", HACKCLUB_AI_DEFAULT_MODEL))
+        _clean_secret(get_streamlit_secret("HACKCLUB_AI_MODEL", HACKCLUB_AI_DEFAULT_MODEL))
         or HACKCLUB_AI_DEFAULT_MODEL
     )
     endpoint = f"{HACKCLUB_AI_BASE_URL.rstrip('/')}/chat/completions"
