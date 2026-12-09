@@ -109,71 +109,25 @@ TRAIN_LR = 0.001
 TRAIN_VAL_SPLIT = 0.2
 
 # ──────────────────────────────────────────────
-# Security Audit Backends & Streamlit Secrets
+# Security Audit Backends & HF Spaces Secrets
 # ──────────────────────────────────────────────
-def _extract_secret_from_mapping(mapping, name: str) -> str:
-    """Extract a top-level or nested [hackclub] secret string from a mapping."""
-    if not mapping:
-        return ""
-    if name in mapping:
-        val = mapping[name]
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-
-    hackclub_section = mapping.get("hackclub") if hasattr(mapping, "get") else None
-    if hackclub_section is not None:
-        nested_map = {
-            "HACKCLUB_AI_API_KEY": ("api_key", "HACKCLUB_AI_API_KEY"),
-            "HACKCLUB_AI_MODEL": ("model", "HACKCLUB_AI_MODEL"),
-        }
-        for nested_key in nested_map.get(name, ()):
-            if nested_key in hackclub_section:
-                val = hackclub_section[nested_key]
-                if isinstance(val, str) and val.strip():
-                    return val.strip()
-    return ""
+def is_hf_spaces() -> bool:
+    """Return True when running inside a Hugging Face Spaces runtime."""
+    return bool(
+        os.getenv("SPACE_ID")
+        or os.getenv("SPACE_HOST")
+        or os.getenv("HF_SPACE_ID")
+    )
 
 
-def get_streamlit_secret(name: str, default: str = "") -> str:
+def get_hf_space_secret(name: str, default: str = "") -> str:
     """
-    Read a secret from Streamlit secrets (`st.secrets`), with direct TOML
-    fallback for `.streamlit/secrets.toml` and environment variables.
-    Supports top-level keys (e.g. `HACKCLUB_AI_API_KEY`) and optional
-    `[hackclub]` table keys (`api_key`, `model`).
+    Read a secret environment variable ONLY when running inside Hugging Face Spaces.
+    Outside HF Spaces this always returns `default` so Space secrets are never exposed locally.
     """
-    try:
-        import streamlit as st
-
-        val = _extract_secret_from_mapping(st.secrets, name)
-        if val:
-            return val
-    except Exception:
-        pass
-
-    # Fallback: read .streamlit/secrets.toml directly (handles CWD differences
-    # or secrets files created/updated after the Streamlit server started).
-    try:
-        import tomllib
-
-        candidate_paths = [
-            BASE_DIR / ".streamlit" / "secrets.toml",
-            Path.cwd() / ".streamlit" / "secrets.toml",
-            Path.home() / ".streamlit" / "secrets.toml",
-        ]
-        for secret_file in candidate_paths:
-            if secret_file.is_file():
-                data = tomllib.loads(secret_file.read_text(encoding="utf-8"))
-                val = _extract_secret_from_mapping(data, name)
-                if val:
-                    return val
-    except Exception:
-        pass
-
-    env_val = os.getenv(name, "").strip()
-    if env_val:
-        return env_val
-
-    return default
+    if not is_hf_spaces():
+        return default
+    return os.getenv(name, default).strip()
 
 
 HACKCLUB_AI_BASE_URL = "https://ai.hackclub.com/proxy/v1"

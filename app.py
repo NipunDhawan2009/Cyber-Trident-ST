@@ -1,20 +1,34 @@
 """
 Cyber Trident — Multimodal AI Forensics & Cybersecurity Analysis Platform
-Streamlit web application entry point.
+Gradio web application entry point.
 """
 
-import base64
 import html
+import inspect
 import json
 import re
+import tempfile
 import time
-from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional, Tuple
 
+import gradio as gr
 import numpy as np
-import streamlit as st
 from PIL import Image
+
+try:
+    import spaces
+except ImportError:
+    spaces = None
+
+
+def _spaces_gpu(duration: int = 120):
+    """Register a Gradio handler with @spaces.GPU when running on HF Spaces ZeroGPU."""
+    def decorator(fn):
+        if spaces is not None and hasattr(spaces, "GPU"):
+            return spaces.GPU(duration=duration)(fn)
+        return fn
+    return decorator
 
 from config import (
     APP_NAME,
@@ -26,18 +40,6 @@ from config import (
 )
 from core.hackclub_client import get_hackclub_status
 from database.db import Database
-
-
-# ──────────────────────────────────────────────
-# Page Configuration (No Emojis)
-# ──────────────────────────────────────────────
-
-st.set_page_config(
-    page_title=f"{APP_NAME} - {APP_TAGLINE}",
-    page_icon=None,
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
 
 
 # ──────────────────────────────────────────────
@@ -81,49 +83,166 @@ HISTORY_METHOD_LABELS = {
     "Ensemble (Image)": "Image Ensemble",
 }
 
+
+# ──────────────────────────────────────────────
+# Helpers & Cached Resources
+# ──────────────────────────────────────────────
+
+_vision_analyzer = None
+_EXPORT_DIR = Path(tempfile.gettempdir()) / "cyber_trident_exports"
+_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def get_vision_analyzer():
+    """Lazily initialize and cache the VisionOCRAnalyzer."""
+    global _vision_analyzer
+    if _vision_analyzer is None:
+        from core.vision_analyzer import VisionOCRAnalyzer
+        _vision_analyzer = VisionOCRAnalyzer(vision_model="qwen3.5:9b")
+    return _vision_analyzer
+
+
+def _write_export_file(filename: str, content: str) -> str:
+    """Write text content to a temporary export file and return its path."""
+    safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in filename)
+    out_path = _EXPORT_DIR / safe_name
+    out_path.write_text(content, encoding="utf-8")
+    return str(out_path)
+
+
+def _list_speaker_profiles() -> List[str]:
+    """List enrolled speaker profile names."""
+    if not SPEAKER_PROFILES_DIR.exists():
+        return []
+    return sorted([p.stem for p in SPEAKER_PROFILES_DIR.glob("*.json")])
+
+
+def _risk_badge_class(risk_level: str) -> str:
+    return {
+        "AUTHENTIC": "badge-authentic",
+        "SUSPICIOUS": "badge-suspicious",
+        "LIKELY_FAKE": "badge-likely-fake",
+        "CONFIRMED_FAKE": "badge-confirmed-fake",
+    }.get(risk_level, "badge-authentic")
+
+
+def _clean_summary_text(summary: str) -> str:
+    """Strip HTML tags for plain-text database storage when needed."""
+    return re.sub(r"<[^>]+>", " ", summary).strip()
+
+
 AUDIT_BACKEND_CHOICES = ["Local Security Auditor", "Hack Club AI API"]
 
 
+def _default_audit_backend() -> str:
+    status = get_hackclub_status()
+    return "Hack Club AI API" if status["configured"] else "Local Security Auditor"
+
+
+def _resolve_provider(backend_label: str) -> str:
+    return "hackclub" if backend_label == "Hack Club AI API" else "local"
+
+
+def _audit_backend_status_md() -> str:
+    status = get_hackclub_status()
+    if status["in_hf_spaces"] and status["configured"]:
+        return "Security Audit Secret: `HACKCLUB_AI_API_KEY` active in Hugging Face Spaces."
+    if status["in_hf_spaces"]:
+        return "Running on Hugging Face Spaces. Configure `HACKCLUB_AI_API_KEY` in Space Settings -> Secrets to enable Hack Club AI API."
+    return "Running locally. The `HACKCLUB_AI_API_KEY` secret is only available inside Hugging Face Spaces."
+
+
 # ──────────────────────────────────────────────
-# Minimal Black Theme CSS (No Purple Gradients)
+# Minimal Black Theme & CSS
 # ──────────────────────────────────────────────
+
+MINIMAL_BLACK_THEME = gr.themes.Base(
+    primary_hue=gr.themes.colors.neutral,
+    secondary_hue=gr.themes.colors.neutral,
+    neutral_hue=gr.themes.colors.neutral,
+    font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "Consolas", "monospace"],
+).set(
+    body_background_fill="#000000",
+    body_background_fill_dark="#000000",
+    body_text_color="#FAFAFA",
+    body_text_color_dark="#FAFAFA",
+    body_text_color_subdued="#A1A1AA",
+    body_text_color_subdued_dark="#A1A1AA",
+    background_fill_primary="#000000",
+    background_fill_primary_dark="#000000",
+    background_fill_secondary="#0A0A0A",
+    background_fill_secondary_dark="#0A0A0A",
+    block_background_fill="#0A0A0A",
+    block_background_fill_dark="#0A0A0A",
+    block_border_color="#262626",
+    block_border_color_dark="#262626",
+    block_border_width="1px",
+    block_label_background_fill="#0A0A0A",
+    block_label_background_fill_dark="#0A0A0A",
+    block_label_text_color="#D4D4D8",
+    block_label_text_color_dark="#D4D4D8",
+    block_title_text_color="#FAFAFA",
+    block_title_text_color_dark="#FAFAFA",
+    border_color_primary="#262626",
+    border_color_primary_dark="#262626",
+    border_color_accent="#52525B",
+    border_color_accent_dark="#52525B",
+    input_background_fill="#111111",
+    input_background_fill_dark="#111111",
+    input_border_color="#262626",
+    input_border_color_dark="#262626",
+    input_border_color_focus="#52525B",
+    input_border_color_focus_dark="#52525B",
+    button_primary_background_fill="#FAFAFA",
+    button_primary_background_fill_dark="#FAFAFA",
+    button_primary_background_fill_hover="#E5E5E5",
+    button_primary_background_fill_hover_dark="#E5E5E5",
+    button_primary_text_color="#000000",
+    button_primary_text_color_dark="#000000",
+    button_primary_border_color="#FAFAFA",
+    button_primary_border_color_dark="#FAFAFA",
+    button_secondary_background_fill="#141414",
+    button_secondary_background_fill_dark="#141414",
+    button_secondary_background_fill_hover="#1F1F1F",
+    button_secondary_background_fill_hover_dark="#1F1F1F",
+    button_secondary_text_color="#FAFAFA",
+    button_secondary_text_color_dark="#FAFAFA",
+    button_secondary_border_color="#2E2E2E",
+    button_secondary_border_color_dark="#2E2E2E",
+    panel_background_fill="#0A0A0A",
+    panel_background_fill_dark="#0A0A0A",
+    panel_border_color="#262626",
+    panel_border_color_dark="#262626",
+    table_even_background_fill="#0A0A0A",
+    table_even_background_fill_dark="#0A0A0A",
+    table_odd_background_fill="#111111",
+    table_odd_background_fill_dark="#111111",
+    table_border_color="#262626",
+    table_border_color_dark="#262626",
+    checkbox_background_color="#111111",
+    checkbox_background_color_dark="#111111",
+    checkbox_background_color_selected="#FAFAFA",
+    checkbox_background_color_selected_dark="#FAFAFA",
+    checkbox_border_color="#404040",
+    checkbox_border_color_dark="#404040",
+    slider_color="#FAFAFA",
+    slider_color_dark="#FAFAFA",
+)
 
 CUSTOM_CSS = """
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap');
-
-:root {
-    color-scheme: dark;
-}
-
-html, body, .stApp, [data-testid="stAppViewContainer"] {
+body, .gradio-container {
     background-color: #000000 !important;
     color: #FAFAFA !important;
-    font-family: 'Inter', ui-sans-serif, system-ui, sans-serif !important;
+    font-family: 'Inter', sans-serif !important;
 }
-
-[data-testid="stHeader"] {
-    background-color: #000000 !important;
-    border-bottom: none !important;
+.gradio-container {
+    max-width: 1440px !important;
+    margin: 0 auto !important;
 }
-
-[data-testid="stDecoration"] {
-    display: none !important;
-}
-
-#MainMenu, footer {
-    visibility: hidden;
-}
-
-.main .block-container {
-    max-width: 1440px;
-    padding-top: 1.25rem;
-    padding-bottom: 2.5rem;
-}
-
-/* Header */
 .app-header {
     border-bottom: 1px solid #262626;
-    padding: 12px 0 18px 0;
+    padding: 24px 0 18px 0;
     margin-bottom: 18px;
     display: flex;
     justify-content: space-between;
@@ -137,7 +256,6 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     letter-spacing: -0.02em;
     color: #FAFAFA;
     margin: 0;
-    line-height: 1.2;
 }
 .app-subtitle {
     font-size: 0.92rem;
@@ -145,7 +263,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     margin-top: 4px;
 }
 .app-meta {
-    font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    font-family: 'JetBrains Mono', monospace;
     font-size: 0.78rem;
     color: #71717A;
     border: 1px solid #262626;
@@ -153,8 +271,6 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     padding: 6px 12px;
     border-radius: 6px;
 }
-
-/* Cards & Grids */
 .minimal-card {
     background: #0A0A0A;
     border: 1px solid #262626;
@@ -182,7 +298,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     font-size: 2rem;
     font-weight: 700;
     color: #FAFAFA;
-    font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    font-family: 'JetBrains Mono', monospace;
 }
 .stat-label {
     font-size: 0.78rem;
@@ -219,7 +335,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     gap: 16px;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: stretch;
+    align-items: center;
 }
 .pipeline-step {
     flex: 1;
@@ -230,7 +346,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     padding: 16px;
 }
 .pipeline-step-num {
-    font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    font-family: 'JetBrains Mono', monospace;
     font-size: 0.75rem;
     color: #71717A;
     text-transform: uppercase;
@@ -289,79 +405,21 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     border-top: 1px solid #262626;
     margin: 20px 0;
 }
-
-/* Streamlit Tabs */
-.stTabs [data-baseweb="tab-list"] {
-    gap: 6px;
-    border-bottom: 1px solid #262626;
-    background-color: #000000;
+.tabs > .tab-nav {
+    border-bottom: 1px solid #262626 !important;
+    background: #000000 !important;
 }
-.stTabs [data-baseweb="tab"] {
-    background-color: transparent !important;
+.tabs > .tab-nav > button {
     color: #A1A1AA !important;
+    font-weight: 500 !important;
     border: none !important;
-    padding: 10px 16px !important;
-    font-weight: 500 !important;
+    background: transparent !important;
 }
-.stTabs [aria-selected="true"] {
+.tabs > .tab-nav > button.selected {
     color: #FAFAFA !important;
-    background-color: #0A0A0A !important;
+    border-bottom: 2px solid #FAFAFA !important;
+    background: #0A0A0A !important;
 }
-.stTabs [data-baseweb="tab-highlight"] {
-    background-color: #FAFAFA !important;
-}
-
-/* Streamlit Buttons */
-.stButton > button[kind="primary"],
-.stButton > button[data-testid="stBaseButton-primary"] {
-    background-color: #FAFAFA !important;
-    color: #000000 !important;
-    border: 1px solid #FAFAFA !important;
-    font-weight: 600 !important;
-}
-.stButton > button[kind="primary"]:hover,
-.stButton > button[data-testid="stBaseButton-primary"]:hover {
-    background-color: #E5E5E5 !important;
-    color: #000000 !important;
-    border-color: #E5E5E5 !important;
-}
-.stButton > button[kind="secondary"],
-.stButton > button[data-testid="stBaseButton-secondary"],
-.stDownloadButton > button {
-    background-color: #141414 !important;
-    color: #FAFAFA !important;
-    border: 1px solid #2E2E2E !important;
-    font-weight: 500 !important;
-}
-.stButton > button[kind="secondary"]:hover,
-.stButton > button[data-testid="stBaseButton-secondary"]:hover,
-.stDownloadButton > button:hover {
-    background-color: #1F1F1F !important;
-    border-color: #52525B !important;
-}
-
-/* Inputs, Uploaders, Expanders */
-[data-testid="stFileUploaderDropzone"] {
-    background-color: #0A0A0A !important;
-    border: 1px dashed #3F3F46 !important;
-    border-radius: 10px !important;
-}
-[data-testid="stExpander"] {
-    background-color: #0A0A0A !important;
-    border: 1px solid #262626 !important;
-    border-radius: 10px !important;
-}
-.stTextInput input, .stTextArea textarea, [data-baseweb="select"] > div {
-    background-color: #111111 !important;
-    border-color: #262626 !important;
-    color: #FAFAFA !important;
-}
-[data-testid="stCodeBlock"] {
-    background-color: #0A0A0A !important;
-    border: 1px solid #262626 !important;
-}
-
-/* Scrollbar */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -377,76 +435,10 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 
 
 # ──────────────────────────────────────────────
-# Helpers & Cached Resources
+# Dashboard Logic
 # ──────────────────────────────────────────────
 
-@st.cache_resource
-def get_vision_analyzer():
-    """Lazily initialize and cache the VisionOCRAnalyzer."""
-    from core.vision_analyzer import VisionOCRAnalyzer
-    return VisionOCRAnalyzer(vision_model="qwen3.5:9b")
-
-
-def _list_speaker_profiles() -> List[str]:
-    """List enrolled speaker profile names."""
-    if not SPEAKER_PROFILES_DIR.exists():
-        return []
-    return sorted([p.stem for p in SPEAKER_PROFILES_DIR.glob("*.json")])
-
-
-def _risk_badge_class(risk_level: str) -> str:
-    return {
-        "AUTHENTIC": "badge-authentic",
-        "SUSPICIOUS": "badge-suspicious",
-        "LIKELY_FAKE": "badge-likely-fake",
-        "CONFIRMED_FAKE": "badge-confirmed-fake",
-    }.get(risk_level, "badge-authentic")
-
-
-def _clean_summary_text(summary: str) -> str:
-    """Strip HTML tags for plain-text database storage when needed."""
-    return re.sub(r"<[^>]+>", " ", summary).strip()
-
-
-def _default_audit_backend_index() -> int:
-    status = get_hackclub_status()
-    return 1 if status["configured"] else 0
-
-
-def _resolve_provider(backend_label: str) -> str:
-    return "hackclub" if backend_label == "Hack Club AI API" else "local"
-
-
-def _audit_backend_status_md() -> str:
-    status = get_hackclub_status()
-    if status["configured"]:
-        return "Security Audit Secret: `HACKCLUB_AI_API_KEY` active via Streamlit Secrets (`st.secrets`)."
-    return (
-        "Configure `HACKCLUB_AI_API_KEY` in `.streamlit/secrets.toml` "
-        "(or Streamlit Secrets) to enable Hack Club AI API."
-    )
-
-
-def render_html(body: str) -> None:
-    """Render raw HTML via st.html without Markdown indentation parsing."""
-    if body and body.strip():
-        st.html(body)
-
-
-def _audio_mime_from_name(filename: str) -> str:
-    ext = Path(filename).suffix.lstrip(".").lower() or "wav"
-    if ext == "mp3":
-        return "audio/mpeg"
-    if ext == "m4a":
-        return "audio/mp4"
-    return f"audio/{ext}"
-
-
-# ──────────────────────────────────────────────
-# Dashboard HTML & Markdown Content
-# ──────────────────────────────────────────────
-
-def render_dashboard_stats_html() -> str:
+def render_dashboard_stats() -> str:
     try:
         db = Database()
         stats = db.get_stats()
@@ -508,7 +500,7 @@ DASHBOARD_OVERVIEW_HTML = """
     <div class="feature-card">
         <div class="feature-title">Transcription &amp; Security Audit</div>
         <div class="feature-desc">
-            Local speech-to-text with speaker diarization and security auditing
+            Local speech-to-text with speaker diarization and local security auditing
             for social engineering, phishing, and sensitive data leaks.
         </div>
     </div>
@@ -563,21 +555,42 @@ DETECTION_METHODS_MD = """
 
 
 # ──────────────────────────────────────────────
-# Backend Execution Helpers
+# Analyze Audio Tab Logic
 # ──────────────────────────────────────────────
 
-def compute_audio_preview(file_bytes: bytes, filename: str) -> Dict[str, Any]:
+def preview_uploaded_audio(audio_path: Optional[str]):
+    if not audio_path:
+        empty_html = """
+        <div class="minimal-card" style="text-align: center; padding: 36px;">
+            <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Audio File to Begin</div>
+            <div style="color: #A1A1AA; font-size: 0.9rem; margin-top: 6px;">
+                Supported formats: WAV, MP3, FLAC, OGG, M4A, WMA, AAC, OPUS
+            </div>
+        </div>
+        """
+        return empty_html, "", None, None
+
+    import base64
     from core.audio_processor import get_audio_info, load_audio, quality_check
     from core.html_visualizer import get_audio_visualizer_html
     from core.visualizer import plot_spectrogram_plotly, plot_waveform
 
-    waveform, sr = load_audio(file_bytes, filename=filename)
+    p = Path(audio_path)
+    file_bytes = p.read_bytes()
+    filename = p.name
+
+    waveform, sr = load_audio(file_bytes)
     quality = quality_check(waveform, sr)
     info = get_audio_info(waveform, sr)
 
-    mime = _audio_mime_from_name(filename)
+    ext = p.suffix.lstrip(".").lower() or "wav"
+    mime = f"audio/{ext}"
     b64_audio = base64.b64encode(file_bytes).decode("utf-8")
     viz_raw = get_audio_visualizer_html(b64_audio, mime)
+    viz_iframe = (
+        f'<iframe srcdoc="{html.escape(viz_raw, quote=True)}" '
+        'style="width:100%; height:365px; border:none; border-radius:10px; background:#000000;"></iframe>'
+    )
 
     issues_html = ""
     if quality.issues:
@@ -611,39 +624,74 @@ def compute_audio_preview(file_bytes: bytes, filename: str) -> Dict[str, Any]:
     fig_spec = plot_spectrogram_plotly(waveform, sr, title=f"Mel Spectrogram - {filename}")
     fig_wave = plot_waveform(waveform, sr, title=f"Waveform - {filename}")
 
-    return {
-        "info_html": info_html,
-        "viz_raw": viz_raw,
-        "fig_spec": fig_spec,
-        "fig_wave": fig_wave,
-    }
+    return info_html, viz_iframe, fig_spec, fig_wave
 
 
-def execute_audio_analysis(
-    file_bytes: bytes,
-    filename: str,
+@_spaces_gpu(duration=180)
+def run_audio_analysis(
+    audio_path: Optional[str],
     run_detection: bool,
     use_biometric_layer: bool,
     selected_profile: Optional[str],
     run_speaker: bool,
     run_transcribe: bool,
     audit_backend: str,
-) -> Dict[str, Any]:
+):
+    if not audio_path:
+        return (
+            "<div class='minimal-card' style='color:#F59E0B;'>Please upload an audio file first.</div>",
+            "",
+            None,
+            None,
+            None,
+            None,
+            "",
+            "",
+            "",
+            None,
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
     from core.audio_processor import get_audio_info, load_audio, quality_check
 
+    p = Path(audio_path)
+    file_bytes = p.read_bytes()
+    filename = p.name
     base_name = filename.rsplit(".", 1)[0]
-    waveform, sr = load_audio(file_bytes, filename=filename)
+
+    waveform, sr = load_audio(file_bytes)
     quality = quality_check(waveform, sr)
     info = get_audio_info(waveform, sr)
 
     if not quality.is_acceptable:
         issues_str = "; ".join(quality.issues) or "Audio failed quality checks."
-        return {
-            "error_html": (
-                f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>"
-                f"Quality Check Failed: {html.escape(issues_str)}</div>"
-            )
-        }
+        return (
+            f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>Quality Check Failed: {html.escape(issues_str)}</div>",
+            "",
+            None,
+            None,
+            None,
+            None,
+            "",
+            "",
+            "",
+            None,
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
     detection_cards_html = ""
     engine_analytics_md = ""
@@ -789,11 +837,9 @@ def execute_audio_analysis(
                         f"Consensus: {genuine_votes}/{total_votes}). " + detection_result.summary
                     )
             except Exception as e:
-                biometric_html = (
-                    f"<div class='minimal-card' style='color:#EF4444;'>"
-                    f"Biometric verification failed: {html.escape(str(e))}</div>"
-                )
+                biometric_html = f"<div class='minimal-card' style='color:#EF4444;'>Biometric verification failed: {html.escape(str(e))}</div>"
 
+        # Per-feature evidence
         if detection_result and detection_result.feature_scores:
             ev_blocks = []
             for score in detection_result.feature_scores:
@@ -826,10 +872,7 @@ def execute_audio_analysis(
     if run_speaker:
         vc_profiles = _list_speaker_profiles()
         if not vc_profiles:
-            speaker_html = (
-                "<div class='minimal-card' style='color:#A1A1AA;'>"
-                "No speaker profiles enrolled. Go to Speaker Profiles to enroll speakers first.</div>"
-            )
+            speaker_html = "<div class='minimal-card' style='color:#A1A1AA;'>No speaker profiles enrolled. Go to Speaker Profiles to enroll speakers first.</div>"
         else:
             try:
                 from biometrics.voicecheck import MODELS, compute_score, extract_all, load_profile
@@ -896,10 +939,7 @@ def execute_audio_analysis(
 
                 fig_speaker = plot_speaker_scores(all_scores)
             except Exception as e:
-                speaker_html = (
-                    f"<div class='minimal-card' style='color:#EF4444;'>"
-                    f"Speaker recognition error: {html.escape(str(e))}</div>"
-                )
+                speaker_html = f"<div class='minimal-card' style='color:#EF4444;'>Speaker recognition error: {html.escape(str(e))}</div>"
 
     # ── 3. Transcription & Security Audit ──
     transcription_result = None
@@ -907,9 +947,9 @@ def execute_audio_analysis(
     segments_html = ""
     security_html = ""
     raw_llm_output = ""
-    txt_export = None
-    srt_export = None
-    sec_report_export = None
+    txt_file_path = None
+    srt_file_path = None
+    sec_report_path = None
 
     if run_transcribe:
         try:
@@ -950,11 +990,12 @@ def execute_audio_analysis(
                         """)
                     segments_html = "".join(seg_rows)
 
-                txt_export = (f"{base_name}_transcript.txt", result_to_txt(transcription_result))
-                srt_export = (f"{base_name}_transcript.srt", result_to_srt(transcription_result))
+                txt_file_path = _write_export_file(f"{base_name}_transcript.txt", result_to_txt(transcription_result))
+                srt_file_path = _write_export_file(f"{base_name}_transcript.srt", result_to_srt(transcription_result))
             else:
                 transcript_html = "<div class='minimal-card' style='color:#A1A1AA;'>No speech detected in the audio.</div>"
 
+            # Security Audit
             analyzer = LLMAnalyzer()
             eval_result = analyzer.analyze_transcript(
                 transcription_result.text,
@@ -962,10 +1003,7 @@ def execute_audio_analysis(
             )
 
             if "error" in eval_result:
-                security_html = (
-                    f"<div class='minimal-card' style='border-color:#F59E0B; color:#F59E0B;'>"
-                    f"Security Evaluation Unavailable: {html.escape(eval_result['error'])}</div>"
-                )
+                security_html = f"<div class='minimal-card' style='border-color:#F59E0B; color:#F59E0B;'>Security Evaluation Unavailable: {html.escape(eval_result['error'])}</div>"
             else:
                 is_threat = eval_result.get("threat_detected", False)
                 border_color = "#EF4444" if is_threat else "#10B981"
@@ -992,16 +1030,13 @@ def execute_audio_analysis(
                     speaker = f"[{seg.speaker_name}] " if hasattr(seg, "speaker_name") else ""
                     md_report += f"**[{seg.start:.1f}s - {seg.end:.1f}s]** {speaker}{seg.text}\n\n"
 
-                sec_report_export = (f"{base_name}_security_report.md", md_report)
+                sec_report_path = _write_export_file(f"{base_name}_security_report.md", md_report)
 
         except Exception as e:
-            transcript_html = (
-                f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>"
-                f"Transcription error: {html.escape(str(e))}</div>"
-            )
+            transcript_html = f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>Transcription error: {html.escape(str(e))}</div>"
 
     # ── 4. Save to DB & Full JSON Export ──
-    json_export = None
+    json_report_path = None
     if detection_result:
         try:
             db = Database()
@@ -1058,31 +1093,46 @@ def execute_audio_analysis(
             } if speaker_result else None,
             "transcript": transcription_result.text if transcription_result else "",
         }
-        json_export = (f"{base_name}_report.json", json.dumps(report, indent=2, default=str))
+        json_report_path = _write_export_file(f"{base_name}_report.json", json.dumps(report, indent=2, default=str))
 
-    return {
-        "detection_cards_html": detection_cards_html,
-        "engine_analytics_md": engine_analytics_md,
-        "fig_radar": fig_radar,
-        "fig_breakdown": fig_breakdown,
-        "fig_spec": fig_spec,
-        "fig_mfcc": fig_mfcc,
-        "biometric_html": biometric_html,
-        "feature_evidence_html": feature_evidence_html,
-        "speaker_html": speaker_html,
-        "fig_speaker": fig_speaker,
-        "transcript_html": transcript_html,
-        "segments_html": segments_html,
-        "security_html": security_html,
-        "raw_llm_output": raw_llm_output,
-        "txt_export": txt_export,
-        "srt_export": srt_export,
-        "sec_report_export": sec_report_export,
-        "json_export": json_export,
-    }
+    return (
+        detection_cards_html,
+        engine_analytics_md,
+        fig_radar,
+        fig_breakdown,
+        fig_spec,
+        fig_mfcc,
+        biometric_html,
+        feature_evidence_html,
+        speaker_html,
+        fig_speaker,
+        transcript_html,
+        segments_html,
+        security_html,
+        raw_llm_output,
+        txt_file_path,
+        srt_file_path,
+        sec_report_path,
+        json_report_path,
+    )
 
 
-def execute_image_analysis(file_bytes: bytes, filename: str) -> Dict[str, str]:
+# ──────────────────────────────────────────────
+# Analyze Image Tab Logic
+# ──────────────────────────────────────────────
+
+@_spaces_gpu(duration=120)
+def run_image_analysis(image_path: Optional[str]) -> Tuple[str, str]:
+    if not image_path:
+        return (
+            "<div class='minimal-card' style='color:#F59E0B;'>Please upload an image file first.</div>",
+            "",
+        )
+
+    p = Path(image_path)
+    file_bytes = p.read_bytes()
+    filename = p.name
+
     from core.image_detector import ImageDeepfakeDetector
 
     models_to_run = ["prithivMLmods", "buildborderless", "SynthID & C2PA"]
@@ -1182,17 +1232,18 @@ def execute_image_analysis(file_bytes: bytes, filename: str) -> Dict[str, str]:
             for err in errors
         )
 
-    return {
-        "cards_html": cards_html,
-        "analytics_md": "\n\n".join(analytics_md_parts),
-    }
+    return cards_html, "\n\n".join(analytics_md_parts)
 
 
-def enroll_speaker_profile(speaker_name: str, uploaded_files: List[Any]) -> str:
+# ──────────────────────────────────────────────
+# Speaker Profiles Tab Logic
+# ──────────────────────────────────────────────
+
+def enroll_speaker_profile(speaker_name: str, files: Optional[List[str]]):
     name_clean = (speaker_name or "").strip()
     if not name_clean:
         return "<div class='minimal-card' style='color:#F59E0B;'>Enter a speaker name to begin enrollment.</div>"
-    if not uploaded_files:
+    if not files:
         return "<div class='minimal-card' style='color:#F59E0B;'>Upload at least one audio sample.</div>"
 
     try:
@@ -1202,13 +1253,14 @@ def enroll_speaker_profile(speaker_name: str, uploaded_files: List[Any]) -> str:
         feature_bank = {k: [] for k in MODELS}
         files_used = []
 
-        for uf in uploaded_files:
-            wav, _ = load_audio(uf.getvalue(), filename=uf.name)
+        for f_path in files:
+            p = Path(f_path)
+            wav, _ = load_audio(p.read_bytes())
             feats = extract_all(wav, spinner=False)
             for k, v in feats.items():
                 if v is not None:
                     feature_bank[k].append(v)
-            files_used.append(uf.name)
+            files_used.append(p.name)
 
         centroid_bank = {}
         for model_name, feat_list in feature_bank.items():
@@ -1234,25 +1286,86 @@ def enroll_speaker_profile(speaker_name: str, uploaded_files: List[Any]) -> str:
         </div>
         """
     except Exception as e:
-        return (
-            f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>"
-            f"Enrollment failed: {html.escape(str(e))}</div>"
-        )
+        return f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>Enrollment failed: {html.escape(str(e))}</div>"
 
 
-def test_speaker_match(file_bytes: bytes, threshold: float, filename: Optional[str] = None) -> Dict[str, str]:
+def list_profiles_ui():
+    from biometrics.voicecheck import PROFILES_DIR
+
+    profiles = sorted(PROFILES_DIR.glob("*.json")) if PROFILES_DIR.exists() else []
+    names = [p.stem for p in profiles]
+
+    if not profiles:
+        cards_html = """
+        <div class="minimal-card" style="text-align: center; padding: 36px;">
+            <div style="font-size: 1.1rem; color: #FAFAFA; font-weight: 600;">No Speakers Enrolled</div>
+            <div style="color: #A1A1AA; margin-top: 8px;">
+                Use the Enroll Speaker tab to register biometric voice profiles.
+            </div>
+        </div>
+        """
+    else:
+        cards = [f"<div style='color:#A1A1AA; font-size:0.85rem; margin-bottom:10px;'>{len(profiles)} enrolled profile(s)</div>"]
+        for profile_path in profiles:
+            prof_name = profile_path.stem
+            try:
+                prof_data = json.loads(profile_path.read_text(encoding="utf-8"))
+                files_count = len(prof_data.get("files", []))
+                active_models = len(prof_data.get("features", {}))
+            except Exception:
+                files_count = 0
+                active_models = 0
+
+            cards.append(f"""
+            <div class="minimal-card" style="display: flex; align-items: center; gap: 16px;">
+                <div style="width: 44px; height: 44px; border-radius: 50%; background: #18181B; border: 1px solid #3F3F46;
+                    display: flex; align-items: center; justify-content: center; font-size: 1.1rem; color: #FAFAFA; font-weight: 700; flex-shrink: 0;">
+                    {html.escape(prof_name[0].upper())}
+                </div>
+                <div>
+                    <div style="font-weight: 600; color: #FAFAFA; font-size: 1rem;">{html.escape(prof_name)}</div>
+                    <div style="color: #A1A1AA; font-size: 0.82rem;">
+                        Audio samples: {files_count} | Active feature channels: {active_models}
+                    </div>
+                </div>
+            </div>
+            """)
+        cards_html = "".join(cards)
+
+    return cards_html, gr.update(choices=names, value=names[0] if names else None), gr.update(choices=names, value=names[0] if names else None)
+
+
+def delete_speaker_profile(profile_name: Optional[str]):
+    from biometrics.voicecheck import PROFILES_DIR
+
+    if not profile_name:
+        cards_html, dd1, dd2 = list_profiles_ui()
+        return "<div style='color:#F59E0B;'>Select a profile to delete.</div>", cards_html, dd1, dd2
+
+    target = PROFILES_DIR / f"{profile_name}.json"
+    if target.exists():
+        target.unlink()
+        status = f"<div style='color:#10B981;'>Deleted speaker profile: {html.escape(profile_name)}</div>"
+    else:
+        status = f"<div style='color:#EF4444;'>Profile not found: {html.escape(profile_name)}</div>"
+
+    cards_html, dd1, dd2 = list_profiles_ui()
+    return status, cards_html, dd1, dd2
+
+
+def test_speaker_match(test_audio_path: Optional[str], threshold: float) -> Tuple[str, str]:
+    if not test_audio_path:
+        return "<div class='minimal-card' style='color:#F59E0B;'>Upload a test audio file first.</div>", ""
+
     from biometrics.voicecheck import MODELS, PROFILES_DIR, compute_score, extract_all, load_profile
     from core.audio_processor import load_audio
 
     profiles = sorted([p.stem for p in PROFILES_DIR.glob("*.json")]) if PROFILES_DIR.exists() else []
     if not profiles:
-        return {
-            "verdict_html": "<div class='minimal-card' style='color:#F59E0B;'>No speaker profiles enrolled. Enroll speakers first.</div>",
-            "breakdown_html": "",
-        }
+        return "<div class='minimal-card' style='color:#F59E0B;'>No speaker profiles enrolled. Enroll speakers first.</div>", ""
 
     try:
-        wav, _ = load_audio(file_bytes, filename=filename)
+        wav, _ = load_audio(Path(test_audio_path).read_bytes())
         test_feats = extract_all(wav, spinner=False)
 
         best_name = None
@@ -1348,43 +1461,55 @@ def test_speaker_match(file_bytes: bytes, threshold: float, filename: Optional[s
                 </div>
                 """)
             bars.append("</div>")
-            return {"verdict_html": verdict_html, "breakdown_html": "".join(bars)}
+            breakdown_html = "".join(bars)
+            return verdict_html, breakdown_html
 
-        return {
-            "verdict_html": f"""
-            <div class="minimal-card" style="text-align: center; border-color: #EF4444;">
-                <div style="font-size: 1.3rem; font-weight: 700; color: #EF4444;">Unknown Speaker</div>
-                <div style="color: #A1A1AA; margin-top: 6px;">
-                    No match above threshold ({threshold:.2f}). Best score: {best_score:.4f}
-                </div>
+        return f"""
+        <div class="minimal-card" style="text-align: center; border-color: #EF4444;">
+            <div style="font-size: 1.3rem; font-weight: 700; color: #EF4444;">Unknown Speaker</div>
+            <div style="color: #A1A1AA; margin-top: 6px;">
+                No match above threshold ({threshold:.2f}). Best score: {best_score:.4f}
             </div>
-            """,
-            "breakdown_html": "",
-        }
+        </div>
+        """, ""
     except Exception as e:
-        return {
-            "verdict_html": (
-                f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>"
-                f"Verification error: {html.escape(str(e))}</div>"
-            ),
-            "breakdown_html": "",
-        }
+        return f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>Verification error: {html.escape(str(e))}</div>", ""
 
 
-def execute_standalone_transcription(
-    file_bytes: bytes,
-    filename: str,
+# ──────────────────────────────────────────────
+# Transcription Tab Logic
+# ──────────────────────────────────────────────
+
+@_spaces_gpu(duration=180)
+def run_standalone_transcription(
+    audio_path: Optional[str],
     language: str,
     model_size: str,
     audit_backend: str,
-) -> Dict[str, Any]:
+):
+    if not audio_path:
+        return (
+            "<div class='minimal-card' style='color:#F59E0B;'>Upload an audio file to transcribe.</div>",
+            "",
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            None,
+        )
+
     try:
         from core.audio_processor import get_audio_info, load_audio
         from core.llm_analyzer import LLMAnalyzer
         from core.transcriber import Transcriber, result_to_srt, result_to_txt
 
-        base_name = filename.rsplit(".", 1)[0]
-        waveform, sr = load_audio(file_bytes, filename=filename)
+        p = Path(audio_path)
+        file_bytes = p.read_bytes()
+        base_name = p.name.rsplit(".", 1)[0]
+
+        waveform, sr = load_audio(file_bytes)
         info = get_audio_info(waveform, sr)
 
         lang_param = None if language == "Auto-detect" else language
@@ -1392,9 +1517,17 @@ def execute_standalone_transcription(
         result = transcriber.transcribe(waveform, sr, language=lang_param)
 
         if not result.text:
-            return {
-                "metrics_html": "<div class='minimal-card' style='color:#A1A1AA;'>No speech detected in the audio.</div>",
-            }
+            return (
+                "<div class='minimal-card' style='color:#A1A1AA;'>No speech detected in the audio.</div>",
+                "",
+                "",
+                "",
+                "",
+                None,
+                None,
+                None,
+                None,
+            )
 
         metrics_html = f"""
         <div class="stat-grid">
@@ -1440,9 +1573,9 @@ def execute_standalone_transcription(
             """)
         segments_html = "".join(seg_blocks)
 
-        txt_export = (f"{base_name}_transcript.txt", result_to_txt(result))
-        srt_export = (f"{base_name}_transcript.srt", result_to_srt(result))
-        raw_export = (f"{base_name}_raw.txt", result.text)
+        txt_path = _write_export_file(f"{base_name}_transcript.txt", result_to_txt(result))
+        srt_path = _write_export_file(f"{base_name}_transcript.srt", result_to_srt(result))
+        raw_path = _write_export_file(f"{base_name}_raw.txt", result.text)
 
         analyzer = LLMAnalyzer()
         eval_result = analyzer.analyze_transcript(
@@ -1450,13 +1583,10 @@ def execute_standalone_transcription(
             provider=_resolve_provider(audit_backend),
         )
 
-        sec_export = None
+        sec_report_path = None
         raw_llm = ""
         if "error" in eval_result:
-            security_html = (
-                f"<div class='minimal-card' style='border-color:#F59E0B; color:#F59E0B;'>"
-                f"Security Evaluation Unavailable: {html.escape(eval_result['error'])}</div>"
-            )
+            security_html = f"<div class='minimal-card' style='border-color:#F59E0B; color:#F59E0B;'>Security Evaluation Unavailable: {html.escape(eval_result['error'])}</div>"
         else:
             is_threat = eval_result.get("threat_detected", False)
             border_color = "#EF4444" if is_threat else "#10B981"
@@ -1482,29 +1612,46 @@ def execute_standalone_transcription(
             for seg in result.segments:
                 md_report += f"**[{seg.start:.1f}s - {seg.end:.1f}s]** {seg.text}\n\n"
 
-            sec_export = (f"{base_name}_security_report.md", md_report)
+            sec_report_path = _write_export_file(f"{base_name}_security_report.md", md_report)
 
-        return {
-            "metrics_html": metrics_html,
-            "transcript_html": transcript_html,
-            "segments_html": segments_html,
-            "security_html": security_html,
-            "raw_llm": raw_llm,
-            "txt_export": txt_export,
-            "srt_export": srt_export,
-            "raw_export": raw_export,
-            "sec_export": sec_export,
-        }
+        return (
+            metrics_html,
+            transcript_html,
+            segments_html,
+            security_html,
+            raw_llm,
+            txt_path,
+            srt_path,
+            raw_path,
+            sec_report_path,
+        )
     except Exception as e:
-        return {
-            "metrics_html": (
-                f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>"
-                f"Transcription error: {html.escape(str(e))}</div>"
-            )
-        }
+        return (
+            f"<div class='minimal-card' style='border-color:#EF4444; color:#EF4444;'>Transcription error: {html.escape(str(e))}</div>",
+            "",
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            None,
+        )
 
 
-def execute_chat_analysis(uploaded_files: List[Any], audit_backend: str) -> Dict[str, Any]:
+# ──────────────────────────────────────────────
+# Chat Analysis Tab Logic
+# ──────────────────────────────────────────────
+
+def run_chat_analysis(files: Optional[List[str]], audit_backend: str) -> Tuple[str, str, str, List[str]]:
+    if not files:
+        return (
+            "<div class='minimal-card' style='color:#F59E0B;'>Upload one or more chat screenshot images first.</div>",
+            "",
+            "",
+            [],
+        )
+
     analyzer = get_vision_analyzer()
     db = Database()
     provider = _resolve_provider(audit_backend)
@@ -1512,11 +1659,12 @@ def execute_chat_analysis(uploaded_files: List[Any], audit_backend: str) -> Dict
     results_html = []
     ocr_parts = []
     raw_parts = []
-    report_exports = []
+    report_files = []
 
-    for uf in uploaded_files:
-        fname = uf.name
-        image = Image.open(BytesIO(uf.getvalue()))
+    for f_path in files:
+        p = Path(f_path)
+        fname = p.name
+        image = Image.open(p)
 
         start_time = time.time()
         eval_result = analyzer.analyze_chat_screenshot(image, provider=provider)
@@ -1573,26 +1721,32 @@ def execute_chat_analysis(uploaded_files: List[Any], audit_backend: str) -> Dict
         md_report += f"## Recommended Action\n{eval_result.get('recommended_action', '')}\n\n"
         md_report += f"---\n## Extracted OCR Text\n```text\n{ocr_text}\n```\n"
 
-        report_exports.append((f"{fname.rsplit('.', 1)[0]}_chat_security_report.md", md_report))
+        report_files.append(
+            _write_export_file(f"{fname.rsplit('.', 1)[0]}_chat_security_report.md", md_report)
+        )
 
-    return {
-        "results_html": "".join(results_html),
-        "ocr_text": "\n\n".join(ocr_parts),
-        "raw_text": "\n\n".join(raw_parts),
-        "report_exports": report_exports,
-    }
+    return (
+        "".join(results_html),
+        "\n\n".join(ocr_parts),
+        "\n\n".join(raw_parts),
+        report_files,
+    )
 
 
-def build_history_data(risk_filter: str) -> Dict[str, Any]:
+# ──────────────────────────────────────────────
+# History Tab Logic
+# ──────────────────────────────────────────────
+
+def load_history_ui(risk_filter: str) -> Tuple[str, str, Optional[str]]:
     try:
         db = Database()
         stats = db.get_stats()
     except Exception:
-        return {
-            "stats_html": "<div class='minimal-card' style='color:#EF4444;'>Database unavailable.</div>",
-            "list_html": "",
-            "export_json": "",
-        }
+        return (
+            "<div class='minimal-card' style='color:#EF4444;'>Database unavailable.</div>",
+            "",
+            None,
+        )
 
     stats_html = f"""
     <div class="stat-grid">
@@ -1632,10 +1786,7 @@ def build_history_data(risk_filter: str) -> Dict[str, Any]:
         </div>
         """
     else:
-        rows = [
-            f"<div style='color:#A1A1AA; font-size:0.85rem; margin-bottom:10px;'>"
-            f"Showing {len(items)} of {total} record(s)</div>"
-        ]
+        rows = [f"<div style='color:#A1A1AA; font-size:0.85rem; margin-bottom:10px;'>Showing {len(items)} of {total} record(s)</div>"]
         for item in items:
             risk_level = item.get("risk_level", "AUTHENTIC")
             color = RISK_COLORS.get(risk_level, "#A1A1AA")
@@ -1679,647 +1830,417 @@ def build_history_data(risk_filter: str) -> Dict[str, Any]:
             """)
         list_html = "".join(rows)
 
-    return {
-        "stats_html": stats_html,
-        "list_html": list_html,
-        "export_json": db.export_to_json(),
-    }
+    export_path = _write_export_file("cyber_trident_history.json", db.export_to_json())
+    return stats_html, list_html, export_path
+
+
+def clear_history_ui(risk_filter: str):
+    db = Database()
+    count = db.clear_all_analyses()
+    stats_html, list_html, export_path = load_history_ui(risk_filter)
+    msg = f"<div style='color:#10B981; font-size:0.85rem; margin-bottom:8px;'>Cleared {count} analysis record(s).</div>"
+    return stats_html, msg + list_html, export_path
 
 
 # ──────────────────────────────────────────────
-# UI Tab Renderers
+# Gradio App Construction
 # ──────────────────────────────────────────────
 
-def render_overview_tab():
-    if st.button("Refresh Statistics", key="dash_refresh_btn"):
-        pass
-
-    render_html(render_dashboard_stats_html())
-    render_html(DASHBOARD_OVERVIEW_HTML)
-
-    with st.expander("Detection Engines & Research Basis", expanded=False):
-        st.markdown(DETECTION_METHODS_MD)
-
-
-def render_analyze_audio_tab():
-    col_input, col_info = st.columns([2, 1])
-
-    with col_input:
-        uploaded_audio = st.file_uploader(
-            "Upload Audio File",
-            type=sorted(SUPPORTED_FORMATS),
-            key="analyze_audio_uploader",
-        )
-        recorded_audio = None
-        if hasattr(st, "audio_input"):
-            recorded_audio = st.audio_input(
-                "Or Record Audio via Microphone",
-                sample_rate=16000,
-                key="analyze_audio_mic",
-            )
-
-    active_audio = uploaded_audio if uploaded_audio is not None else recorded_audio
-
-    if active_audio is not None:
-        audio_bytes = active_audio.getvalue()
-        audio_name = getattr(active_audio, "name", None) or "microphone_recording.wav"
-        preview_sig = (audio_name, len(audio_bytes))
-
-        if st.session_state.get("audio_preview_sig") != preview_sig:
-            with st.spinner("Loading audio diagnostics..."):
-                st.session_state["audio_preview_data"] = compute_audio_preview(audio_bytes, audio_name)
-                st.session_state["audio_preview_sig"] = preview_sig
-
-        preview = st.session_state["audio_preview_data"]
-        with col_input:
-            st.iframe(preview["viz_raw"], height=365, alt="Interactive audio spectrum visualizer")
-        with col_info:
-            render_html(preview["info_html"])
-
-        p_col1, p_col2 = st.columns(2)
-        with p_col1:
-            st.plotly_chart(preview["fig_spec"], width="stretch", theme=None, key="preview_spec_chart")
-        with p_col2:
-            st.plotly_chart(preview["fig_wave"], width="stretch", theme=None, key="preview_wave_chart")
-    else:
-        with col_info:
-            render_html(
-                """
-                <div class="minimal-card" style="text-align: center; padding: 36px;">
-                    <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Audio File to Begin</div>
-                    <div style="color: #A1A1AA; font-size: 0.9rem; margin-top: 6px;">
-                        Supported formats: WAV, MP3, FLAC, OGG, M4A, WMA, AAC, OPUS
-                    </div>
-                </div>
-                """
-            )
-
-    render_html("<hr class='section-divider'>")
-
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        chk_detection = st.checkbox("Deepfake Detection", value=True, key="chk_detection")
-        chk_biometric = st.checkbox("Biometric Dual-Layer Check", value=True, key="chk_biometric")
-    with c2:
-        profiles = _list_speaker_profiles()
-        selected_profile = st.selectbox(
-            "Target Speaker Profile (for Dual-Layer Check)",
-            options=profiles if profiles else ["(No profiles enrolled)"],
-            disabled=not bool(profiles),
-            key="audio_profile_select",
-        )
-        if not profiles:
-            selected_profile = None
-        if st.button("Refresh Profiles", key="refresh_audio_profiles_btn"):
-            st.rerun()
-    with c3:
-        chk_speaker = st.checkbox("Speaker Identification", value=True, key="chk_speaker")
-        chk_transcribe = st.checkbox("Transcription & Security Audit", value=True, key="chk_transcribe")
-    with c4:
-        audio_audit_backend = st.radio(
-            "Security Audit Backend",
-            options=AUDIT_BACKEND_CHOICES,
-            index=_default_audit_backend_index(),
-            key="audio_audit_backend",
-        )
-        st.caption(_audit_backend_status_md())
-
-    if st.button("Run Analysis", type="primary", width="stretch", key="analyze_audio_btn"):
-        if active_audio is None:
-            st.session_state["audio_analysis_result"] = {
-                "error_html": "<div class='minimal-card' style='color:#F59E0B;'>Please upload or record an audio file first.</div>"
-            }
-        else:
-            with st.spinner("Running multimodal audio forensic pipeline..."):
-                st.session_state["audio_analysis_result"] = execute_audio_analysis(
-                    file_bytes=active_audio.getvalue(),
-                    filename=getattr(active_audio, "name", None) or "microphone_recording.wav",
-                    run_detection=chk_detection,
-                    use_biometric_layer=chk_biometric,
-                    selected_profile=selected_profile,
-                    run_speaker=chk_speaker,
-                    run_transcribe=chk_transcribe,
-                    audit_backend=audio_audit_backend,
-                )
-
-    render_html("<hr class='section-divider'>")
-
-    res = st.session_state.get("audio_analysis_result")
-    if res:
-        if "error_html" in res:
-            render_html(res["error_html"])
-            return
-
-        if res.get("detection_cards_html"):
-            render_html(res["detection_cards_html"])
-        if res.get("engine_analytics_md"):
-            st.markdown(res["engine_analytics_md"])
-
-        if res.get("fig_radar") or res.get("fig_breakdown"):
-            r_col, b_col = st.columns(2)
-            with r_col:
-                if res.get("fig_radar"):
-                    st.plotly_chart(res["fig_radar"], width="stretch", theme=None, key="result_radar_chart")
-            with b_col:
-                if res.get("fig_breakdown"):
-                    st.plotly_chart(res["fig_breakdown"], width="stretch", theme=None, key="result_breakdown_chart")
-
-        if res.get("fig_spec") or res.get("fig_mfcc"):
-            with st.expander("Detailed Acoustic Visualizations", expanded=False):
-                d_col1, d_col2 = st.columns(2)
-                with d_col1:
-                    if res.get("fig_spec"):
-                        st.plotly_chart(res["fig_spec"], width="stretch", theme=None, key="detail_spec_chart")
-                with d_col2:
-                    if res.get("fig_mfcc"):
-                        st.plotly_chart(res["fig_mfcc"], width="stretch", theme=None, key="detail_mfcc_chart")
-
-        if res.get("biometric_html"):
-            render_html(res["biometric_html"])
-
-        if res.get("feature_evidence_html"):
-            with st.expander("Per-Feature Evidence", expanded=False):
-                render_html(res["feature_evidence_html"])
-
-        if res.get("speaker_html") or res.get("fig_speaker"):
-            s_col1, s_col2 = st.columns(2)
-            with s_col1:
-                if res.get("speaker_html"):
-                    render_html(res["speaker_html"])
-            with s_col2:
-                if res.get("fig_speaker"):
-                    st.plotly_chart(res["fig_speaker"], width="stretch", theme=None, key="speaker_scores_chart")
-
-        if res.get("transcript_html"):
-            render_html(res["transcript_html"])
-
-        if res.get("segments_html"):
-            with st.expander("Timestamped Segments", expanded=False):
-                render_html(res["segments_html"])
-
-        if res.get("security_html"):
-            render_html(res["security_html"])
-
-        if res.get("raw_llm_output"):
-            with st.expander("Raw Security Audit Output", expanded=False):
-                st.code(res["raw_llm_output"], language="json")
-
-        exports = [
-            ("Download Transcript (.txt)", res.get("txt_export"), "text/plain", "dl_audio_txt"),
-            ("Download Subtitles (.srt)", res.get("srt_export"), "text/plain", "dl_audio_srt"),
-            ("Download Security Report (.md)", res.get("sec_report_export"), "text/markdown", "dl_audio_sec"),
-            ("Download Full Report (.json)", res.get("json_export"), "application/json", "dl_audio_json"),
-        ]
-        active_exports = [e for e in exports if e[1] is not None]
-        if active_exports:
-            dl_cols = st.columns(len(active_exports))
-            for idx, (label, item, mime, key) in enumerate(active_exports):
-                fname, content = item
-                with dl_cols[idx]:
-                    st.download_button(
-                        label=label,
-                        data=content,
-                        file_name=fname,
-                        mime=mime,
-                        width="stretch",
-                        key=key,
-                    )
-
-
-def render_analyze_image_tab():
-    col_left, col_right = st.columns([1, 1])
-
-    with col_left:
-        uploaded_img = st.file_uploader(
-            "Upload Image File (JPG, PNG, WebP)",
-            type=["jpg", "jpeg", "png", "webp"],
-            key="analyze_image_uploader",
-        )
-        if st.button("Run Image Analysis", type="primary", width="stretch", key="analyze_image_btn"):
-            if uploaded_img is None:
-                st.session_state["image_analysis_result"] = {
-                    "cards_html": "<div class='minimal-card' style='color:#F59E0B;'>Please upload an image file first.</div>",
-                    "analytics_md": "",
-                }
-            else:
-                with st.spinner("Running vision detectors and provenance metadata scan..."):
-                    st.session_state["image_analysis_result"] = execute_image_analysis(
-                        uploaded_img.getvalue(),
-                        uploaded_img.name,
-                    )
-
-    with col_right:
-        if uploaded_img is not None:
-            st.image(uploaded_img.getvalue(), caption=uploaded_img.name, width="stretch")
-        else:
-            render_html(
-                """
-                <div class="minimal-card" style="text-align: center; padding: 48px 24px;">
-                    <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Image File to Begin</div>
-                    <div style="color: #A1A1AA; font-size: 0.9rem; margin-top: 8px;">
-                        Vision classifiers and provenance metadata scanners will analyze the image for AI generation.
-                    </div>
-                </div>
-                """
-            )
-
-    img_res = st.session_state.get("image_analysis_result")
-    if img_res:
-        render_html("<hr class='section-divider'>")
-        render_html(img_res["cards_html"])
-        if img_res.get("analytics_md"):
-            with st.expander("Detector Analytics & Extracted Metadata", expanded=False):
-                st.markdown(img_res["analytics_md"])
-
-
-def render_speaker_profiles_tab():
-    sub_enroll, sub_manage, sub_verify = st.tabs([
-        "Enroll Speaker",
-        "Manage Profiles",
-        "Test Match (Dual Verification)",
-    ])
-
-    with sub_enroll:
-        st.markdown("Upload one or more audio samples of a known speaker to build a 12-feature biometric voice profile.")
-        e_col1, e_col2 = st.columns(2)
-        with e_col1:
-            enroll_name = st.text_input("Speaker Name", placeholder="e.g., Alice", key="enroll_speaker_name")
-        with e_col2:
-            enroll_files = st.file_uploader(
-                "Upload Voice Samples",
-                type=sorted(SUPPORTED_FORMATS),
-                accept_multiple_files=True,
-                key="enroll_speaker_files",
-            )
-
-        if st.button("Enroll Speaker", type="primary", key="enroll_speaker_btn"):
-            with st.spinner("Extracting 12 biometric feature channels..."):
-                st.session_state["enroll_status_html"] = enroll_speaker_profile(enroll_name, enroll_files)
-
-        if st.session_state.get("enroll_status_html"):
-            render_html(st.session_state["enroll_status_html"])
-
-    with sub_manage:
-        from biometrics.voicecheck import PROFILES_DIR
-
-        if st.button("Refresh Profiles", key="manage_refresh_btn"):
-            st.session_state.pop("delete_status_html", None)
-
-        profiles = sorted(PROFILES_DIR.glob("*.json")) if PROFILES_DIR.exists() else []
-        names = [p.stem for p in profiles]
-
-        if not profiles:
-            render_html(
-                """
-                <div class="minimal-card" style="text-align: center; padding: 36px;">
-                    <div style="font-size: 1.1rem; color: #FAFAFA; font-weight: 600;">No Speakers Enrolled</div>
-                    <div style="color: #A1A1AA; margin-top: 8px;">
-                        Use the Enroll Speaker tab to register biometric voice profiles.
-                    </div>
-                </div>
-                """
-            )
-        else:
-            cards = [
-                f"<div style='color:#A1A1AA; font-size:0.85rem; margin-bottom:10px;'>"
-                f"{len(profiles)} enrolled profile(s)</div>"
-            ]
-            for profile_path in profiles:
-                prof_name = profile_path.stem
-                try:
-                    prof_data = json.loads(profile_path.read_text(encoding="utf-8"))
-                    files_count = len(prof_data.get("files", []))
-                    active_models = len(prof_data.get("features", {}))
-                except Exception:
-                    files_count = 0
-                    active_models = 0
-
-                cards.append(f"""
-                <div class="minimal-card" style="display: flex; align-items: center; gap: 16px;">
-                    <div style="width: 44px; height: 44px; border-radius: 50%; background: #18181B; border: 1px solid #3F3F46;
-                        display: flex; align-items: center; justify-content: center; font-size: 1.1rem; color: #FAFAFA; font-weight: 700; flex-shrink: 0;">
-                        {html.escape(prof_name[0].upper())}
-                    </div>
-                    <div>
-                        <div style="font-weight: 600; color: #FAFAFA; font-size: 1rem;">{html.escape(prof_name)}</div>
-                        <div style="color: #A1A1AA; font-size: 0.82rem;">
-                            Audio samples: {files_count} | Active feature channels: {active_models}
-                        </div>
-                    </div>
-                </div>
-                """)
-            render_html("".join(cards))
-
-            d_col1, d_col2 = st.columns([3, 1])
-            with d_col1:
-                delete_target = st.selectbox(
-                    "Select Profile to Delete",
-                    options=names,
-                    key="delete_profile_select",
-                )
-            with d_col2:
-                render_html("<div style='height: 28px;'></div>")
-                if st.button("Delete Selected Profile", key="delete_profile_btn"):
-                    target = PROFILES_DIR / f"{delete_target}.json"
-                    if target.exists():
-                        target.unlink()
-                        st.session_state["delete_status_html"] = (
-                            f"<div style='color:#10B981;'>Deleted speaker profile: {html.escape(delete_target)}</div>"
-                        )
-                        st.rerun()
-                    else:
-                        st.session_state["delete_status_html"] = (
-                            f"<div style='color:#EF4444;'>Profile not found: {html.escape(delete_target)}</div>"
-                        )
-
-        if st.session_state.get("delete_status_html"):
-            render_html(st.session_state["delete_status_html"])
-
-    with sub_verify:
-        st.markdown("Evaluate test audio against all enrolled speaker profiles using weighted ensemble scoring and majority consensus.")
-        v_col1, v_col2 = st.columns(2)
-        with v_col1:
-            test_audio = st.file_uploader(
-                "Upload Test Audio",
-                type=sorted(SUPPORTED_FORMATS),
-                key="test_match_uploader",
-            )
-            test_mic = None
-            if hasattr(st, "audio_input"):
-                test_mic = st.audio_input("Or Record Test Audio", sample_rate=16000, key="test_match_mic")
-        with v_col2:
-            test_threshold = st.slider(
-                "Verification Threshold",
-                min_value=0.50,
-                max_value=0.90,
-                value=0.65,
-                step=0.01,
-                key="test_match_threshold",
-            )
-
-        active_test_audio = test_audio if test_audio is not None else test_mic
-
-        if st.button("Run Dual Verification", type="primary", key="test_match_btn"):
-            if active_test_audio is None:
-                st.session_state["test_match_result"] = {
-                    "verdict_html": "<div class='minimal-card' style='color:#F59E0B;'>Upload or record a test audio file first.</div>",
-                    "breakdown_html": "",
-                }
-            else:
-                with st.spinner("Running 12-channel biometric consensus..."):
-                    st.session_state["test_match_result"] = test_speaker_match(
-                        active_test_audio.getvalue(),
-                        test_threshold,
-                        filename=getattr(active_test_audio, "name", None),
-                    )
-
-        tm_res = st.session_state.get("test_match_result")
-        if tm_res:
-            r1, r2 = st.columns(2)
-            with r1:
-                render_html(tm_res.get("verdict_html", ""))
-            with r2:
-                if tm_res.get("breakdown_html"):
-                    render_html(tm_res["breakdown_html"])
-
-
-def render_transcription_tab():
-    t_col1, t_col2, t_col3 = st.columns(3)
-    with t_col1:
-        tr_language = st.selectbox(
-            "Language",
-            options=["Auto-detect", "en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "hi"],
-            index=0,
-            key="tr_language_select",
-        )
-    with t_col2:
-        tr_model_size = st.selectbox(
-            "Transcription Quality Tier",
-            options=["tiny", "base", "small", "medium", "large"],
-            index=1,
-            key="tr_model_size_select",
-        )
-    with t_col3:
-        tr_audit_backend = st.radio(
-            "Security Audit Backend",
-            options=AUDIT_BACKEND_CHOICES,
-            index=_default_audit_backend_index(),
-            key="tr_audit_backend",
-        )
-    st.caption(_audit_backend_status_md())
-
-    tr_uploaded = st.file_uploader(
-        "Upload Audio File",
-        type=sorted(SUPPORTED_FORMATS),
-        key="tr_audio_uploader",
-    )
-    tr_mic = None
-    if hasattr(st, "audio_input"):
-        tr_mic = st.audio_input("Or Record Audio", sample_rate=16000, key="tr_audio_mic")
-
-    active_tr_audio = tr_uploaded if tr_uploaded is not None else tr_mic
-
-    if st.button("Transcribe & Audit", type="primary", width="stretch", key="tr_run_btn"):
-        if active_tr_audio is None:
-            st.session_state["transcription_result"] = {
-                "metrics_html": "<div class='minimal-card' style='color:#F59E0B;'>Upload or record an audio file to transcribe.</div>"
-            }
-        else:
-            with st.spinner("Transcribing audio and running security audit..."):
-                st.session_state["transcription_result"] = execute_standalone_transcription(
-                    file_bytes=active_tr_audio.getvalue(),
-                    filename=getattr(active_tr_audio, "name", None) or "recording.wav",
-                    language=tr_language,
-                    model_size=tr_model_size,
-                    audit_backend=tr_audit_backend,
-                )
-
-    tr_res = st.session_state.get("transcription_result")
-    if tr_res:
-        if tr_res.get("metrics_html"):
-            render_html(tr_res["metrics_html"])
-        if tr_res.get("transcript_html"):
-            render_html(tr_res["transcript_html"])
-        if tr_res.get("segments_html"):
-            with st.expander("Timestamped Segments", expanded=False):
-                render_html(tr_res["segments_html"])
-        if tr_res.get("security_html"):
-            render_html(tr_res["security_html"])
-        if tr_res.get("raw_llm"):
-            with st.expander("Raw Security Audit Output", expanded=False):
-                st.code(tr_res["raw_llm"], language="json")
-
-        exports = [
-            ("Plain Text (.txt)", tr_res.get("txt_export"), "text/plain", "dl_tr_txt"),
-            ("Subtitles (.srt)", tr_res.get("srt_export"), "text/plain", "dl_tr_srt"),
-            ("Raw Text (.txt)", tr_res.get("raw_export"), "text/plain", "dl_tr_raw"),
-            ("Security Report (.md)", tr_res.get("sec_export"), "text/markdown", "dl_tr_sec"),
-        ]
-        active_exports = [e for e in exports if e[1] is not None]
-        if active_exports:
-            dl_cols = st.columns(len(active_exports))
-            for idx, (label, item, mime, key) in enumerate(active_exports):
-                fname, content = item
-                with dl_cols[idx]:
-                    st.download_button(
-                        label=label,
-                        data=content,
-                        file_name=fname,
-                        mime=mime,
-                        width="stretch",
-                        key=key,
-                    )
-
-
-def render_chat_analysis_tab():
-    st.markdown(
-        "Upload chat screenshots (PNG, JPG, JPEG). Automated OCR extracts text and "
-        "local or Hack Club AI analysis evaluates both text and visual layout for social engineering, phishing, or data leaks."
-    )
-
-    chat_audit_backend = st.radio(
-        "Security Audit Backend",
-        options=AUDIT_BACKEND_CHOICES,
-        index=_default_audit_backend_index(),
-        key="chat_audit_backend",
-    )
-    st.caption(_audit_backend_status_md())
-
-    chat_files = st.file_uploader(
-        "Upload Chat Screenshots",
-        type=["png", "jpg", "jpeg"],
-        accept_multiple_files=True,
-        key="chat_files_uploader",
-    )
-
-    if st.button("Run OCR & Security Scan", type="primary", width="stretch", key="chat_scan_btn"):
-        if not chat_files:
-            st.session_state["chat_analysis_result"] = {
-                "results_html": "<div class='minimal-card' style='color:#F59E0B;'>Upload one or more chat screenshot images first.</div>",
-                "ocr_text": "",
-                "raw_text": "",
-                "report_exports": [],
-            }
-        else:
-            with st.spinner("Running OCR and chat security audit..."):
-                st.session_state["chat_analysis_result"] = execute_chat_analysis(
-                    chat_files,
-                    chat_audit_backend,
-                )
-
-    chat_res = st.session_state.get("chat_analysis_result")
-    if chat_res:
-        if chat_res.get("results_html"):
-            render_html(chat_res["results_html"])
-        if chat_res.get("ocr_text"):
-            with st.expander("Extracted OCR Text", expanded=False):
-                st.text_area("OCR Text", value=chat_res["ocr_text"], height=220, key="chat_ocr_display")
-        if chat_res.get("raw_text"):
-            with st.expander("Raw Security Audit Output", expanded=False):
-                st.text_area("Raw Response", value=chat_res["raw_text"], height=220, key="chat_raw_display")
-        if chat_res.get("report_exports"):
-            for idx, (fname, content) in enumerate(chat_res["report_exports"]):
-                st.download_button(
-                    label=f"Download Security Report: {fname}",
-                    data=content,
-                    file_name=fname,
-                    mime="text/markdown",
-                    key=f"dl_chat_report_{idx}",
-                )
-
-
-def render_history_tab():
-    h_col1, h_col2, h_col3 = st.columns([3, 1, 1])
-    with h_col1:
-        risk_filter = st.selectbox(
-            "Filter by Risk Level",
-            options=["All", "AUTHENTIC", "SUSPICIOUS", "LIKELY_FAKE", "CONFIRMED_FAKE"],
-            index=0,
-            key="hist_risk_filter",
-        )
-    with h_col2:
-        render_html("<div style='height: 28px;'></div>")
-        if st.button("Refresh History", width="stretch", key="hist_refresh_btn"):
-            st.session_state.pop("hist_clear_msg", None)
-    with h_col3:
-        render_html("<div style='height: 28px;'></div>")
-        if st.button("Clear All History", width="stretch", key="hist_clear_btn"):
-            db = Database()
-            count = db.clear_all_analyses()
-            st.session_state["hist_clear_msg"] = (
-                f"<div style='color:#10B981; font-size:0.85rem; margin-bottom:8px;'>"
-                f"Cleared {count} analysis record(s).</div>"
-            )
-
-    if st.session_state.get("hist_clear_msg"):
-        render_html(st.session_state["hist_clear_msg"])
-
-    hist_data = build_history_data(risk_filter)
-    render_html(hist_data["stats_html"])
-    render_html(hist_data["list_html"])
-
-    if hist_data.get("export_json"):
-        st.download_button(
-            label="Export All History (JSON)",
-            data=hist_data["export_json"],
-            file_name="cyber_trident_history.json",
-            mime="application/json",
-            key="hist_export_btn",
-        )
-
-
-# ──────────────────────────────────────────────
-# Main Application Entry Point
-# ──────────────────────────────────────────────
-
-def main():
-    st.html(f"<style>{CUSTOM_CSS}</style>")
-
-    render_html(
-        f"""
+def build_app() -> gr.Blocks:
+    blocks_kwargs = {"title": f"{APP_NAME} - {APP_TAGLINE}"}
+    blocks_params = inspect.signature(gr.Blocks.__init__).parameters
+    if "theme" in blocks_params:
+        blocks_kwargs["theme"] = MINIMAL_BLACK_THEME
+    if "css" in blocks_params:
+        blocks_kwargs["css"] = CUSTOM_CSS
+
+    with gr.Blocks(**blocks_kwargs) as demo:
+        if "theme" not in blocks_params:
+            demo._deprecated_theme = MINIMAL_BLACK_THEME
+        if "css" not in blocks_params:
+            demo._deprecated_css = CUSTOM_CSS
+        gr.HTML(f"""
         <div class="app-header">
             <div>
                 <h1 class="app-title">{html.escape(APP_NAME)}</h1>
                 <div class="app-subtitle">{html.escape(APP_TAGLINE)} | Multimodal Audio &amp; Image AI Forensics</div>
             </div>
-
+            <div class="app-meta">v{html.escape(APP_VERSION)} | Local Inference</div>
         </div>
-        """
-    )
+        """)
 
-    tabs = st.tabs([
-        "Overview",
-        "Analyze Audio",
-        "Analyze Image",
-        "Speaker Profiles",
-        "Transcription",
-        "Chat Analysis",
-        "History",
-    ])
+        with gr.Tabs():
+            # ── TAB 1: Overview ──
+            with gr.Tab("Overview"):
+                dash_stats_html = gr.HTML(value=render_dashboard_stats())
+                refresh_dash_btn = gr.Button("Refresh Statistics", size="sm")
+                refresh_dash_btn.click(fn=render_dashboard_stats, outputs=[dash_stats_html])
 
-    with tabs[0]:
-        render_overview_tab()
-    with tabs[1]:
-        render_analyze_audio_tab()
-    with tabs[2]:
-        render_analyze_image_tab()
-    with tabs[3]:
-        render_speaker_profiles_tab()
-    with tabs[4]:
-        render_transcription_tab()
-    with tabs[5]:
-        render_chat_analysis_tab()
-    with tabs[6]:
-        render_history_tab()
+                gr.HTML(DASHBOARD_OVERVIEW_HTML)
 
-    render_html(
-        f"""
+                with gr.Accordion("Detection Engines & Research Basis", open=False):
+                    gr.Markdown(DETECTION_METHODS_MD)
+
+            # ── TAB 2: Analyze Audio ──
+            with gr.Tab("Analyze Audio"):
+                with gr.Row():
+                    with gr.Column(scale=2):
+                        audio_input = gr.Audio(
+                            label="Upload Audio File",
+                            type="filepath",
+                            sources=["upload", "microphone"],
+                        )
+                        audio_viz_html = gr.HTML()
+                    with gr.Column(scale=1):
+                        audio_info_html = gr.HTML(value=preview_uploaded_audio(None)[0])
+
+                with gr.Row():
+                    preview_spec_plot = gr.Plot(label="Mel Spectrogram")
+                    preview_wave_plot = gr.Plot(label="Waveform")
+
+                audio_input.change(
+                    fn=preview_uploaded_audio,
+                    inputs=[audio_input],
+                    outputs=[audio_info_html, audio_viz_html, preview_spec_plot, preview_wave_plot],
+                )
+
+                gr.HTML("<hr class='section-divider'>")
+
+                with gr.Row():
+                    with gr.Column():
+                        chk_detection = gr.Checkbox(label="Deepfake Detection", value=True)
+                        chk_biometric = gr.Checkbox(label="Biometric Dual-Layer Check", value=True)
+                    with gr.Column():
+                        initial_profiles = _list_speaker_profiles()
+                        profile_dropdown = gr.Dropdown(
+                            label="Target Speaker Profile (for Dual-Layer Check)",
+                            choices=initial_profiles,
+                            value=initial_profiles[0] if initial_profiles else None,
+                        )
+                        refresh_audio_profiles_btn = gr.Button("Refresh Profiles", size="sm")
+                    with gr.Column():
+                        chk_speaker = gr.Checkbox(label="Speaker Identification", value=True)
+                        chk_transcribe = gr.Checkbox(label="Transcription & Security Audit", value=True)
+                    with gr.Column():
+                        audio_audit_backend = gr.Radio(
+                            label="Security Audit Backend",
+                            choices=AUDIT_BACKEND_CHOICES,
+                            value=_default_audit_backend(),
+                        )
+                        gr.Markdown(_audit_backend_status_md())
+
+                refresh_audio_profiles_btn.click(
+                    fn=lambda: gr.update(
+                        choices=_list_speaker_profiles(),
+                        value=_list_speaker_profiles()[0] if _list_speaker_profiles() else None,
+                    ),
+                    outputs=[profile_dropdown],
+                )
+
+                analyze_audio_btn = gr.Button("Run Analysis", variant="primary")
+
+                gr.HTML("<hr class='section-divider'>")
+
+                audio_detection_cards = gr.HTML()
+                engine_analytics_box = gr.Markdown()
+
+                with gr.Row():
+                    radar_plot = gr.Plot(label="Feature Anomaly Radar")
+                    breakdown_plot = gr.Plot(label="Feature Anomaly Breakdown")
+
+                with gr.Accordion("Detailed Acoustic Visualizations", open=False):
+                    with gr.Row():
+                        detail_spec_plot = gr.Plot(label="Mel Spectrogram")
+                        detail_mfcc_plot = gr.Plot(label="MFCC Heatmap")
+
+                biometric_result_html = gr.HTML()
+
+                with gr.Accordion("Per-Feature Evidence", open=False):
+                    per_feature_html = gr.HTML()
+
+                with gr.Row():
+                    speaker_id_html = gr.HTML()
+                    speaker_scores_plot = gr.Plot(label="Speaker Similarity Scores")
+
+                transcript_result_html = gr.HTML()
+                with gr.Accordion("Timestamped Segments", open=False):
+                    transcript_segments_html = gr.HTML()
+
+                security_eval_html = gr.HTML()
+                with gr.Accordion("Raw Security Audit Output", open=False):
+                    raw_llm_box = gr.Code(label="Raw JSON Output", language="json")
+
+                with gr.Row():
+                    dl_txt_file = gr.File(label="Transcript (.txt)")
+                    dl_srt_file = gr.File(label="Subtitles (.srt)")
+                    dl_sec_file = gr.File(label="Security Report (.md)")
+                    dl_json_file = gr.File(label="Full Report (.json)")
+
+                analyze_audio_btn.click(
+                    fn=run_audio_analysis,
+                    inputs=[
+                        audio_input,
+                        chk_detection,
+                        chk_biometric,
+                        profile_dropdown,
+                        chk_speaker,
+                        chk_transcribe,
+                        audio_audit_backend,
+                    ],
+                    outputs=[
+                        audio_detection_cards,
+                        engine_analytics_box,
+                        radar_plot,
+                        breakdown_plot,
+                        detail_spec_plot,
+                        detail_mfcc_plot,
+                        biometric_result_html,
+                        per_feature_html,
+                        speaker_id_html,
+                        speaker_scores_plot,
+                        transcript_result_html,
+                        transcript_segments_html,
+                        security_eval_html,
+                        raw_llm_box,
+                        dl_txt_file,
+                        dl_srt_file,
+                        dl_sec_file,
+                        dl_json_file,
+                    ],
+                )
+
+            # ── TAB 3: Analyze Image ──
+            with gr.Tab("Analyze Image"):
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        image_input = gr.Image(
+                            label="Upload Image File (JPG, PNG, WebP)",
+                            type="filepath",
+                        )
+                        analyze_image_btn = gr.Button("Run Image Analysis", variant="primary")
+                    with gr.Column(scale=1):
+                        image_results_html = gr.HTML(
+                            value="""
+                            <div class="minimal-card" style="text-align: center; padding: 48px 24px;">
+                                <div style="font-size: 1.1rem; font-weight: 600; color: #FAFAFA;">Upload an Image File to Begin</div>
+                                <div style="color: #A1A1AA; font-size: 0.9rem; margin-top: 8px;">
+                                    Vision classifiers and provenance metadata scanners will analyze the image for AI generation.
+                                </div>
+                            </div>
+                            """
+                        )
+
+                with gr.Accordion("Detector Analytics & Extracted Metadata", open=False):
+                    image_analytics_md = gr.Markdown()
+
+                analyze_image_btn.click(
+                    fn=run_image_analysis,
+                    inputs=[image_input],
+                    outputs=[image_results_html, image_analytics_md],
+                )
+
+            # ── TAB 4: Speaker Profiles ──
+            with gr.Tab("Speaker Profiles"):
+                with gr.Tabs():
+                    with gr.Tab("Enroll Speaker"):
+                        gr.Markdown("Upload one or more audio samples of a known speaker to build a 12-feature biometric voice profile.")
+                        with gr.Row():
+                            enroll_name = gr.Textbox(label="Speaker Name", placeholder="e.g., Alice")
+                            enroll_files = gr.File(
+                                label="Upload Voice Samples",
+                                file_count="multiple",
+                                file_types=[f".{ext}" for ext in SUPPORTED_FORMATS],
+                            )
+                        enroll_btn = gr.Button("Enroll Speaker", variant="primary")
+                        enroll_status_html = gr.HTML()
+
+                    with gr.Tab("Manage Profiles"):
+                        manage_refresh_btn = gr.Button("Refresh Profiles", size="sm")
+                        profiles_list_html = gr.HTML()
+                        with gr.Row():
+                            delete_profile_dd = gr.Dropdown(label="Select Profile to Delete", choices=initial_profiles)
+                            delete_profile_btn = gr.Button("Delete Selected Profile", variant="stop")
+                        delete_status_html = gr.HTML()
+
+                    with gr.Tab("Test Match (Dual Verification)"):
+                        gr.Markdown("Evaluate test audio against all enrolled speaker profiles using weighted ensemble scoring and majority consensus.")
+                        with gr.Row():
+                            test_match_audio = gr.Audio(label="Upload Test Audio", type="filepath")
+                            test_threshold = gr.Slider(
+                                label="Verification Threshold",
+                                minimum=0.50,
+                                maximum=0.90,
+                                value=0.65,
+                                step=0.01,
+                            )
+                        test_match_btn = gr.Button("Run Dual Verification", variant="primary")
+                        with gr.Row():
+                            test_verdict_html = gr.HTML()
+                            test_breakdown_html = gr.HTML()
+
+                        test_match_btn.click(
+                            fn=test_speaker_match,
+                            inputs=[test_match_audio, test_threshold],
+                            outputs=[test_verdict_html, test_breakdown_html],
+                        )
+
+                enroll_btn.click(
+                    fn=enroll_speaker_profile,
+                    inputs=[enroll_name, enroll_files],
+                    outputs=[enroll_status_html],
+                ).then(
+                    fn=list_profiles_ui,
+                    outputs=[profiles_list_html, delete_profile_dd, profile_dropdown],
+                )
+
+                manage_refresh_btn.click(
+                    fn=list_profiles_ui,
+                    outputs=[profiles_list_html, delete_profile_dd, profile_dropdown],
+                )
+
+                delete_profile_btn.click(
+                    fn=delete_speaker_profile,
+                    inputs=[delete_profile_dd],
+                    outputs=[delete_status_html, profiles_list_html, delete_profile_dd, profile_dropdown],
+                )
+
+                demo.load(
+                    fn=list_profiles_ui,
+                    outputs=[profiles_list_html, delete_profile_dd, profile_dropdown],
+                )
+
+            # ── TAB 5: Transcription ──
+            with gr.Tab("Transcription"):
+                with gr.Row():
+                    tr_language = gr.Dropdown(
+                        label="Language",
+                        choices=["Auto-detect", "en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "hi"],
+                        value="Auto-detect",
+                    )
+                    tr_model_size = gr.Dropdown(
+                        label="Transcription Quality Tier",
+                        choices=["tiny", "base", "small", "medium", "large"],
+                        value="base",
+                    )
+                    tr_audit_backend = gr.Radio(
+                        label="Security Audit Backend",
+                        choices=AUDIT_BACKEND_CHOICES,
+                        value=_default_audit_backend(),
+                    )
+                gr.Markdown(_audit_backend_status_md())
+                tr_audio_input = gr.Audio(label="Upload Audio File", type="filepath")
+                tr_btn = gr.Button("Transcribe & Audit", variant="primary")
+
+                tr_metrics_html = gr.HTML()
+                tr_full_html = gr.HTML()
+                with gr.Accordion("Timestamped Segments", open=False):
+                    tr_segments_html = gr.HTML()
+                tr_security_html = gr.HTML()
+                with gr.Accordion("Raw Security Audit Output", open=False):
+                    tr_raw_llm = gr.Code(label="Raw JSON Output", language="json")
+                with gr.Row():
+                    tr_dl_txt = gr.File(label="Plain Text (.txt)")
+                    tr_dl_srt = gr.File(label="Subtitles (.srt)")
+                    tr_dl_raw = gr.File(label="Raw Text (.txt)")
+                    tr_dl_sec = gr.File(label="Security Report (.md)")
+
+                tr_btn.click(
+                    fn=run_standalone_transcription,
+                    inputs=[tr_audio_input, tr_language, tr_model_size, tr_audit_backend],
+                    outputs=[
+                        tr_metrics_html,
+                        tr_full_html,
+                        tr_segments_html,
+                        tr_security_html,
+                        tr_raw_llm,
+                        tr_dl_txt,
+                        tr_dl_srt,
+                        tr_dl_raw,
+                        tr_dl_sec,
+                    ],
+                )
+
+            # ── TAB 6: Chat Analysis ──
+            with gr.Tab("Chat Analysis"):
+                gr.Markdown("Upload chat screenshots (PNG, JPG, JPEG). Automated OCR extracts text and local or Hack Club AI analysis evaluates both text and visual layout for social engineering, phishing, or data leaks.")
+                chat_audit_backend = gr.Radio(
+                    label="Security Audit Backend",
+                    choices=AUDIT_BACKEND_CHOICES,
+                    value=_default_audit_backend(),
+                )
+                gr.Markdown(_audit_backend_status_md())
+                chat_files_input = gr.File(
+                    label="Upload Chat Screenshots",
+                    file_count="multiple",
+                    file_types=[".png", ".jpg", ".jpeg"],
+                )
+                chat_scan_btn = gr.Button("Run OCR & Security Scan", variant="primary")
+                chat_results_html = gr.HTML()
+                with gr.Accordion("Extracted OCR Text", open=False):
+                    chat_ocr_box = gr.Textbox(label="OCR Text", lines=10)
+                with gr.Accordion("Raw Security Audit Output", open=False):
+                    chat_raw_box = gr.Textbox(label="Raw Response", lines=10)
+                chat_reports_files = gr.File(label="Download Security Reports (.md)")
+
+                chat_scan_btn.click(
+                    fn=run_chat_analysis,
+                    inputs=[chat_files_input, chat_audit_backend],
+                    outputs=[chat_results_html, chat_ocr_box, chat_raw_box, chat_reports_files],
+                )
+
+            # ── TAB 7: History ──
+            with gr.Tab("History"):
+                with gr.Row():
+                    hist_filter = gr.Dropdown(
+                        label="Filter by Risk Level",
+                        choices=["All", "AUTHENTIC", "SUSPICIOUS", "LIKELY_FAKE", "CONFIRMED_FAKE"],
+                        value="All",
+                    )
+                    hist_refresh_btn = gr.Button("Refresh History")
+                    hist_clear_btn = gr.Button("Clear All History", variant="stop")
+
+                hist_stats_html = gr.HTML()
+                hist_list_html = gr.HTML()
+                hist_export_file = gr.File(label="Export All History (JSON)")
+
+                hist_refresh_btn.click(
+                    fn=load_history_ui,
+                    inputs=[hist_filter],
+                    outputs=[hist_stats_html, hist_list_html, hist_export_file],
+                )
+                hist_filter.change(
+                    fn=load_history_ui,
+                    inputs=[hist_filter],
+                    outputs=[hist_stats_html, hist_list_html, hist_export_file],
+                )
+                hist_clear_btn.click(
+                    fn=clear_history_ui,
+                    inputs=[hist_filter],
+                    outputs=[hist_stats_html, hist_list_html, hist_export_file],
+                )
+                demo.load(
+                    fn=load_history_ui,
+                    inputs=[hist_filter],
+                    outputs=[hist_stats_html, hist_list_html, hist_export_file],
+                )
+
+        gr.HTML(f"""
         <div style="text-align: center; color: #52525B; font-size: 0.8rem; padding: 28px 0 12px 0; border-top: 1px solid #18181B; margin-top: 28px;">
             {html.escape(APP_NAME)} v{html.escape(APP_VERSION)} | Local Processing | No Data Leaves Your Machine
         </div>
-        """
-    )
+        """)
+
+    return demo
+
+
+app = build_app()
 
 
 if __name__ == "__main__":
-    main()
+    launch_kwargs = {}
+    launch_params = inspect.signature(app.launch).parameters
+    if "theme" in launch_params:
+        launch_kwargs["theme"] = MINIMAL_BLACK_THEME
+    if "css" in launch_params:
+        launch_kwargs["css"] = CUSTOM_CSS
+    app.launch(**launch_kwargs)

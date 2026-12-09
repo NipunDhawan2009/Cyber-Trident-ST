@@ -4,11 +4,6 @@ Handles loading, normalization, silence removal, segmentation, and quality check
 """
 
 import io
-import os
-import shutil
-import subprocess
-import tempfile
-from pathlib import Path
 import numpy as np
 import librosa
 import soundfile as sf
@@ -35,51 +30,10 @@ class QualityReport:
     warnings: list = field(default_factory=list)
 
 
-def _decode_with_ffmpeg(
-    input_path: str,
-    target_sr: int,
-    mono: bool,
-) -> Optional[Tuple[np.ndarray, int]]:
-    """Decode any audio container to float32 PCM WAV via ffmpeg."""
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        return None
-
-    fd_out, wav_path = tempfile.mkstemp(suffix=".wav")
-    os.close(fd_out)
-    try:
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-loglevel", "error",
-            "-i", input_path,
-            "-vn",
-            "-acodec", "pcm_f32le",
-            "-ar", str(target_sr),
-        ]
-        if mono:
-            cmd.extend(["-ac", "1"])
-        cmd.append(wav_path)
-
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if proc.returncode == 0 and os.path.getsize(wav_path) > 44:
-            waveform, sr = sf.read(wav_path, dtype="float32")
-            return waveform, sr
-    except Exception:
-        pass
-    finally:
-        try:
-            os.remove(wav_path)
-        except Exception:
-            pass
-    return None
-
-
 def load_audio(
     file_bytes: bytes,
     target_sr: int = SAMPLE_RATE,
     mono: bool = True,
-    filename: Optional[str] = None,
 ) -> Tuple[np.ndarray, int]:
     """
     Load audio from uploaded file bytes.
@@ -92,18 +46,16 @@ def load_audio(
         audio_io = io.BytesIO(file_bytes)
         waveform, sr = sf.read(audio_io, dtype="float32")
     except Exception:
-        # Fallback for mp3, m4a, aac, opus, wma, webm, etc.
-        suffix = Path(filename).suffix if filename and Path(filename).suffix else ".tmpaudio"
-        fd, temp_path = tempfile.mkstemp(suffix=suffix)
+        # Fallback to librosa using a temp file (for mp3, m4a, etc.)
+        # librosa/audioread cannot reliably decode non-wav formats from a BytesIO stream
+        import tempfile
+        import os
+        
+        fd, temp_path = tempfile.mkstemp(suffix=".tmpaudio")
         try:
-            with os.fdopen(fd, "wb") as f:
+            with os.fdopen(fd, 'wb') as f:
                 f.write(file_bytes)
-
-            decoded = _decode_with_ffmpeg(temp_path, target_sr=target_sr, mono=mono)
-            if decoded is not None:
-                waveform, sr = decoded
-            else:
-                waveform, sr = librosa.load(temp_path, sr=None, mono=mono)
+            waveform, sr = librosa.load(temp_path, sr=None, mono=mono)
         finally:
             try:
                 os.remove(temp_path)
